@@ -1,0 +1,265 @@
+const adminService = require('../services/adminService');
+const lendingPoolService = require('../services/lendingPoolService');
+const adminManagementService = require('../services/adminManagementService');
+const adminActivityService = require('../services/adminActivityService');
+const authService = require('../services/authService');
+
+async function getOverview(req, res) {
+  const stats = await adminService.getOverviewStats();
+
+  res.json({
+    success: true,
+    data: stats,
+  });
+}
+
+async function getApplications(req, res) {
+  const page = parseInt(req.query.page, 10) || 1;
+  const limit = parseInt(req.query.limit, 10) || 20;
+  const search = req.query.search || '';
+
+  const data = await adminService.getApplications({ search, page, limit });
+
+  res.json({
+    success: true,
+    data,
+  });
+}
+
+async function exportApplications(req, res) {
+  const search = req.query.search || '';
+  const userId = req.query.userId ? parseInt(req.query.userId, 10) : undefined;
+
+  const data = await adminService.exportApplications({ search, userId });
+
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="${data.filename}"`);
+  res.send(data.buffer);
+}
+
+async function exportApplicationById(req, res) {
+  const applicationId = parseInt(req.params.id, 10);
+
+  const data = await adminService.exportApplications({ applicationId });
+
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="${data.filename}"`);
+  res.send(data.buffer);
+}
+
+async function updateApplicationStatus(req, res) {
+  const application = await adminService.updateApplicationStatus(
+    req.params.id,
+    req.body.status,
+    req.body.reason,
+    req.body.deductionDates
+  );
+
+  res.json({
+    success: true,
+    message: 'Application status updated',
+    data: application,
+  });
+}
+
+async function getUsers(req, res) {
+  const page = parseInt(req.query.page, 10) || 1;
+  const limit = parseInt(req.query.limit, 10) || 20;
+  const search = req.query.search || '';
+
+  const data = await adminService.getUsers({ search, page, limit });
+
+  res.json({
+    success: true,
+    data,
+  });
+}
+
+async function updateUserStatus(req, res) {
+  const user = await adminService.updateUserStatus(req.params.id, req.body.isActive);
+
+  res.json({
+    success: true,
+    message: 'User status updated',
+    data: user,
+  });
+}
+
+async function getUserReview(req, res) {
+  const review = await adminService.getUserReview(req.params.id);
+
+  res.json({
+    success: true,
+    data: review,
+  });
+}
+
+async function getLendingPool(req, res) {
+  const summary = await lendingPoolService.getLendingPoolSummary();
+
+  res.json({
+    success: true,
+    data: summary,
+  });
+}
+
+async function updateLendingPool(req, res) {
+  const summary = await lendingPoolService.updateAvailableToLoan(req.body.availableToLoan);
+
+  res.json({
+    success: true,
+    message: 'Available to loan updated successfully',
+    data: summary,
+  });
+}
+
+async function getAdmins(req, res) {
+  const [admins, stats] = await Promise.all([
+    adminManagementService.listAdmins(),
+    adminManagementService.getAdminStats(),
+  ]);
+
+  res.json({
+    success: true,
+    data: { admins, stats },
+  });
+}
+
+async function createAdmin(req, res) {
+  const admin = await adminManagementService.createAdmin(req.body);
+
+  res.status(201).json({
+    success: true,
+    message: 'Admin account created and login details emailed successfully',
+    data: admin,
+  });
+}
+
+async function updateAdmin(req, res) {
+  const admin = await adminManagementService.updateAdmin(
+    req.params.id,
+    req.body,
+    req.user.userId
+  );
+
+  res.json({
+    success: true,
+    message: 'Admin account updated successfully',
+    data: admin,
+  });
+}
+
+async function deleteAdmin(req, res) {
+  const result = await adminManagementService.deleteAdmin(
+    req.params.id,
+    req.user.userId
+  );
+
+  res.json({
+    success: true,
+    message: result.message,
+  });
+}
+
+async function changePassword(req, res) {
+  const result = await authService.changeAdminPassword(req.user.userId, req.body);
+
+  res.json({
+    success: true,
+    message: result.message,
+  });
+}
+
+async function updatePhone(req, res) {
+  const profile = await adminService.updateAdminPhone(req.user.userId, req.body.phone);
+
+  res.json({
+    success: true,
+    message: 'Phone number updated successfully',
+    data: profile,
+  });
+}
+
+async function getActivityStats(req, res) {
+  const stats = await adminActivityService.getActivityStats();
+
+  res.json({
+    success: true,
+    data: stats,
+  });
+}
+
+async function getIssues(req, res) {
+  const page = parseInt(req.query.page, 10) || 1;
+  const limit = parseInt(req.query.limit, 10) || 20;
+  const search = req.query.search || '';
+  const status = req.query.status || '';
+
+  const data = await adminService.getIssues({ search, page, limit, status });
+
+  res.json({
+    success: true,
+    data,
+  });
+}
+
+async function updateIssue(req, res) {
+  const issue = await adminService.updateIssue(req.params.id, req.body);
+
+  res.json({
+    success: true,
+    message: 'Issue updated successfully',
+    data: issue,
+  });
+}
+
+async function getApplicationPayments(req, res) {
+  const { getLoanPayments } = require('../utils/loanPayments');
+  const { payments, summary } = await getLoanPayments(req.params.id);
+
+  res.json({
+    success: true,
+    data: { payments, summary },
+  });
+}
+
+async function markPaymentReceived(req, res) {
+  const { markPaymentReceived: markReceived } = require('../utils/loanPayments');
+  const result = await markReceived(req.params.id);
+
+  res.json({
+    success: true,
+    message: result.message,
+    data: result,
+  });
+}
+
+module.exports = {
+  getOverview,
+  getApplications,
+  exportApplications,
+  exportApplicationById,
+  updateApplicationStatus,
+  getUsers,
+  updateUserStatus,
+  getUserReview,
+  getLendingPool,
+  updateLendingPool,
+  getAdmins,
+  createAdmin,
+  updateAdmin,
+  deleteAdmin,
+  changePassword,
+  updatePhone,
+  getActivityStats,
+  getIssues,
+  updateIssue,
+  getApplicationPayments,
+  markPaymentReceived,
+};

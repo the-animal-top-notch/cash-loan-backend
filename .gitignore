@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.example
+*.log
+public/uploads/loan-documents/**
+!public/uploads/loan-documents/.gitkeep
+public/uploads/issue-images/**
+!public/uploads/issue-images/.gitkeep
