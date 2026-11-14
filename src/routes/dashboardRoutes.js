@@ -4,15 +4,20 @@ const {
   applyRules,
   nominationRules,
   issueRules,
+  updateProfileRules,
+  changePasswordRules,
+  suggestionRules,
 } = require('../validators/dashboardValidators');
 const { authMiddleware, requireUserMiddleware } = require('../middleware/auth');
 const {
   loanDocumentUpload,
+  validateUploadedLoanDocuments,
   normalizeApplyBody,
   handleLoanUploadError,
 } = require('../middleware/loanUpload');
 const {
   issueImageUpload,
+  validateUploadedIssueImage,
   handleIssueUploadError,
 } = require('../middleware/issueUpload');
 const { validateRequest, asyncHandler } = require('../middleware/validate');
@@ -37,6 +42,7 @@ router.post(
       next();
     });
   },
+  validateUploadedLoanDocuments,
   normalizeApplyBody,
   applyRules,
   validateRequest,
@@ -45,11 +51,42 @@ router.post(
 
 router.get('/applications', asyncHandler(dashboardController.getLoanApplications));
 
+router.patch(
+  '/applications/:id',
+  (req, res, next) => {
+    loanDocumentUpload(req, res, (error) => {
+      if (error) {
+        handleLoanUploadError(error, req, res, next);
+        return;
+      }
+
+      next();
+    });
+  },
+  validateUploadedLoanDocuments,
+  normalizeApplyBody,
+  applyRules,
+  validateRequest,
+  asyncHandler(dashboardController.updateLoanApplication)
+);
+
+router.delete(
+  '/applications/:id',
+  asyncHandler(dashboardController.deleteLoanApplication)
+);
+
 router.post(
   '/community/nominations',
   nominationRules,
   validateRequest,
   asyncHandler(dashboardController.submitNomination)
+);
+
+router.patch(
+  '/community/nominations/:id',
+  nominationRules,
+  validateRequest,
+  asyncHandler(dashboardController.updateNomination)
 );
 
 router.get('/community/nominations', asyncHandler(dashboardController.getNominations));
@@ -66,11 +103,37 @@ router.post(
       next();
     });
   },
+  validateUploadedIssueImage,
   issueRules,
   validateRequest,
   asyncHandler(dashboardController.submitIssue)
 );
 
 router.get('/issues', asyncHandler(dashboardController.getIssues));
+
+router.post(
+  '/suggestions',
+  suggestionRules,
+  validateRequest,
+  asyncHandler(dashboardController.submitSuggestion)
+);
+
+router.get('/suggestions', asyncHandler(dashboardController.getSuggestions));
+
+router.get('/profile', asyncHandler(dashboardController.getProfile));
+
+router.patch(
+  '/profile',
+  updateProfileRules,
+  validateRequest,
+  asyncHandler(dashboardController.updateProfile)
+);
+
+router.patch(
+  '/profile/password',
+  changePasswordRules,
+  validateRequest,
+  asyncHandler(dashboardController.changePassword)
+);
 
 module.exports = router;

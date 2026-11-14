@@ -63,7 +63,8 @@ const changePasswordRules = [
   body('currentPassword').notEmpty().withMessage('Current password is required'),
   body('newPassword')
     .isLength({ min: 8 })
-    .withMessage('New password must be at least 8 characters'),
+    .withMessage('New password must be at least 8 characters')
+    .custom(require('../utils/passwordPolicy').passwordStrengthValidator('newPassword')),
   body('confirmPassword')
     .custom((value, { req }) => value === req.body.newPassword)
     .withMessage('Passwords do not match'),
@@ -87,10 +88,30 @@ const updateIssueRules = [
     .withMessage('Comment must be 5000 characters or less'),
 ];
 
+const updateSuggestionRules = [
+  body('status')
+    .trim()
+    .notEmpty()
+    .withMessage('Status is required')
+    .isIn(['pending', 'reviewed', 'implemented'])
+    .withMessage('Invalid status'),
+  body('adminComment')
+    .optional({ nullable: true })
+    .trim()
+    .isLength({ max: 5000 })
+    .withMessage('Comment must be 5000 characters or less'),
+];
+
 const updateLendingPoolRules = [
   body('availableToLoan')
     .isFloat({ min: 0 })
     .withMessage('Available to loan must be zero or greater'),
+];
+
+const updateLoanFeeRules = [
+  body('namfisaFeePercent')
+    .isFloat({ min: 0, max: 100 })
+    .withMessage('NAMFISA fee must be between 0% and 100%'),
 ];
 
 module.exports = {
@@ -101,5 +122,7 @@ module.exports = {
   changePasswordRules,
   updateAdminPhoneRules,
   updateIssueRules,
+  updateSuggestionRules,
   updateLendingPoolRules,
+  updateLoanFeeRules,
 };

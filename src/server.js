@@ -13,7 +13,9 @@ const {
   helmetMiddleware,
   assertSecurityConfig,
 } = require('./middleware/security');
-const { PUBLIC_ROOT } = require('./middleware/loanUpload');
+const { PUBLIC_ROOT } = require('./utils/fileSecurity');
+const { authMiddleware } = require('./middleware/auth');
+const { serveProtectedUpload } = require('./middleware/fileAccess');
 
 assertSecurityConfig();
 
@@ -27,7 +29,28 @@ app.use(cors(corsOptions));
 app.use(express.json({ limit: config.security.jsonBodyLimit }));
 app.use(express.urlencoded({ extended: true, limit: config.security.jsonBodyLimit }));
 app.use('/api', apiLimiter);
-app.use(express.static(PUBLIC_ROOT));
+
+// Uploads are never publicly static — they require authenticated /api/files access.
+app.use((req, res, next) => {
+  if (req.path.startsWith('/uploads')) {
+    return res.status(401).json({
+      success: false,
+      message: 'Authentication required',
+    });
+  }
+
+  next();
+});
+
+app.use(
+  express.static(PUBLIC_ROOT, {
+    index: false,
+    setHeaders(res) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+    },
+  })
+);
 
 app.get('/health', async (req, res) => {
   try {
@@ -37,6 +60,8 @@ app.get('/health', async (req, res) => {
     res.status(503).json({ success: false, message: 'API running but database unavailable' });
   }
 });
+
+app.get('/api/files', authMiddleware, serveProtectedUpload);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/dashboard', dashboardRoutes);
@@ -58,9 +83,11 @@ async function startServer() {
     console.warn(err.message);
   }
 
-  app.listen(config.port, () => {
-    console.log(`Cash loan API listening on http://localhost:${config.port}`);
-  });
+  if (require.main === module) {
+    app.listen(config.port, () => {
+      console.log(`Cash loan API listening on http://localhost:${config.port}`);
+    });
+  }
 }
 
 startServer();

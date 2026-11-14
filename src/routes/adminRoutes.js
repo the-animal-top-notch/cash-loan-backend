@@ -4,7 +4,9 @@ const {
   updateApplicationStatusRules,
   updateUserStatusRules,
   updateIssueRules,
+  updateSuggestionRules,
   updateLendingPoolRules,
+  updateLoanFeeRules,
   createAdminRules,
   updateAdminRules,
   changePasswordRules,
@@ -13,6 +15,12 @@ const {
 const { authMiddleware } = require('../middleware/auth');
 const { adminMiddleware, superAdminMiddleware } = require('../middleware/adminAuth');
 const { validateRequest, asyncHandler } = require('../middleware/validate');
+const {
+  proofOfPaymentUpload,
+  validateUploadedProofOfPayment,
+  normalizeApplicationStatusBody,
+  handleProofOfPaymentUploadError,
+} = require('../middleware/proofOfPaymentUpload');
 
 const router = express.Router();
 
@@ -31,8 +39,28 @@ router.patch(
   validateRequest,
   asyncHandler(adminController.updateLendingPool)
 );
+router.get('/loan-fees', asyncHandler(adminController.getLoanFees));
+router.patch(
+  '/loan-fees',
+  superAdminMiddleware,
+  updateLoanFeeRules,
+  validateRequest,
+  asyncHandler(adminController.updateLoanFees)
+);
 router.patch(
   '/applications/:id/status',
+  (req, res, next) => {
+    proofOfPaymentUpload(req, res, (error) => {
+      if (error) {
+        handleProofOfPaymentUploadError(error, req, res, next);
+        return;
+      }
+
+      next();
+    });
+  },
+  normalizeApplicationStatusBody,
+  validateUploadedProofOfPayment,
   updateApplicationStatusRules,
   validateRequest,
   asyncHandler(adminController.updateApplicationStatus)
@@ -53,6 +81,13 @@ router.patch(
   updateIssueRules,
   validateRequest,
   asyncHandler(adminController.updateIssue)
+);
+router.get('/suggestions', asyncHandler(adminController.getSuggestions));
+router.patch(
+  '/suggestions/:id',
+  updateSuggestionRules,
+  validateRequest,
+  asyncHandler(adminController.updateSuggestion)
 );
 router.post(
   '/change-password',

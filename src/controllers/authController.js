@@ -59,7 +59,7 @@ async function adminForgotPassword(req, res) {
 
   res.status(200).json({
     success: true,
-    message: 'Password reset code sent to your registered phone',
+    message: result.message,
     data: result,
   });
 }
@@ -90,7 +90,7 @@ async function forgotPassword(req, res) {
 
   res.status(200).json({
     success: true,
-    message: 'Password reset OTP sent',
+    message: result.message,
     data: result,
   });
 }
@@ -114,6 +114,15 @@ async function refresh(req, res) {
   });
 }
 
+async function logout(req, res) {
+  const result = await authService.logout(req.body.refreshToken);
+
+  res.status(200).json({
+    success: true,
+    message: result.message,
+  });
+}
+
 module.exports = {
   sendOtp,
   verifyOtp,
@@ -121,6 +130,7 @@ module.exports = {
   login,
   adminLogin,
   refresh,
+  logout,
   adminForgotPassword,
   adminVerifyResetOtp,
   adminResetPassword,

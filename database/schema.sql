@@ -7,6 +7,7 @@ USE cash_loan;
 CREATE TABLE IF NOT EXISTS users (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   phone VARCHAR(20) NOT NULL UNIQUE,
+  verified_phone_number VARCHAR(20) NULL,
   email VARCHAR(255) NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
   first_name VARCHAR(100) NULL,
@@ -26,14 +27,29 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS otp_codes (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   phone VARCHAR(20) NOT NULL,
-  code VARCHAR(10) NOT NULL,
+  code VARCHAR(255) NOT NULL,
   purpose ENUM('registration', 'login', 'password_reset') NOT NULL,
   expires_at TIMESTAMP NOT NULL,
   is_used TINYINT(1) NOT NULL DEFAULT 0,
   is_verified TINYINT(1) NOT NULL DEFAULT 0,
+  attempt_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_otp_phone_purpose (phone, purpose),
   INDEX idx_otp_expires (expires_at)
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id INT UNSIGNED NOT NULL,
+  token_hash VARCHAR(64) NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  revoked_at TIMESTAMP NULL,
+  replaced_by_hash VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_refresh_token_hash (token_hash),
+  INDEX idx_refresh_user (user_id),
+  INDEX idx_refresh_expires (expires_at),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
@@ -62,6 +78,7 @@ CREATE TABLE IF NOT EXISTS loan_applications (
   application_documents LONGTEXT NULL,
   decision_reason TEXT NULL,
   deduction_dates JSON NULL,
+  proof_of_payment_path VARCHAR(500) NULL,
   status ENUM('draft', 'submitted', 'approved', 'rejected', 'active', 'closed') NOT NULL DEFAULT 'submitted',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -74,7 +91,10 @@ CREATE TABLE IF NOT EXISTS community_nominations (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   user_id INT UNSIGNED NOT NULL,
   nominee_name VARCHAR(100) NOT NULL,
+  nominee_region VARCHAR(100) NULL,
   nominee_town VARCHAR(100) NOT NULL,
+  contact_person VARCHAR(100) NULL,
+  contact_person_phone VARCHAR(20) NULL,
   reason TEXT NOT NULL,
   status ENUM('submitted', 'reviewing', 'selected', 'declined') NOT NULL DEFAULT 'submitted',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -94,6 +114,19 @@ CREATE TABLE IF NOT EXISTS reported_issues (
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_issues_user (user_id)
+);
+
+CREATE TABLE IF NOT EXISTS system_suggestions (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id INT UNSIGNED NOT NULL,
+  suggestion TEXT NOT NULL,
+  status ENUM('pending', 'reviewed', 'implemented') NOT NULL DEFAULT 'pending',
+  admin_comment TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_suggestions_user (user_id),
+  INDEX idx_suggestions_status (status)
 );
 
 CREATE TABLE IF NOT EXISTS loan_payments (
@@ -120,3 +153,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
   setting_value VARCHAR(500) NOT NULL,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
+
+INSERT INTO system_settings (setting_key, setting_value)
+VALUES ('namfisa_fee_rate', '0.01')
+ON DUPLICATE KEY UPDATE setting_key = setting_key;

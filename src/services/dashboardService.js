@@ -4,11 +4,15 @@ const {
   LIMIT_THIRD_PLUS,
   getPreApprovedLimit,
   getApplicantTier,
+  getInterestRateForApplicant,
   calculateLoanSummary,
 } = require('../utils/loanCalculations');
 const {
   normalizeDocumentsInput,
   validateSubmittedDocuments,
+  parseStoredDocuments,
+  deleteStoredDocuments,
+  deleteReplacedDocuments,
 } = require('../utils/loanDocuments');
 const {
   getIssueDisplayStatus,
@@ -20,6 +24,7 @@ const {
   getPoolExhaustedMessage,
   assertLoanAmountWithinPool,
 } = require('./lendingPoolService');
+const { getNamfisaFeeRate } = require('./loanFeeSettingsService');
 const {
   formatDeductionDatesForResponse,
   formatDeductionDateLabel,
@@ -29,6 +34,8 @@ const {
 const ACTIVE_LOAN_STATUSES = ['approved', 'active'];
 const PENDING_APPLICATION_STATUSES = ['submitted'];
 const BLOCKING_APPLICATION_STATUSES = [...PENDING_APPLICATION_STATUSES, ...ACTIVE_LOAN_STATUSES];
+// Rejected applications do not advance the applicant tier (limit / interest).
+const PRIOR_LOAN_STATUSES = ['approved', 'active', 'closed'];
 
 function formatPaidAtLabel(value) {
   if (!value) {
@@ -104,7 +111,7 @@ function getActiveLoanBlockMessage() {
 }
 
 function getPendingApplicationBlockMessage() {
-  return 'You already have a loan application under review. Please wait for a decision before submitting another.';
+  return 'You already have a loan application under review. You can update or delete it from your applications list.';
 }
 
 async function getPendingLoanApplication(userId) {
@@ -163,15 +170,39 @@ async function assertUserCanApply(userId) {
   }
 }
 
-async function getPriorApplicationCount(userId) {
-  const [rows] = await pool.execute(
-    `SELECT COUNT(*) AS total
-     FROM loan_applications
-     WHERE user_id = ? AND status != 'draft'`,
-    [userId]
-  );
+async function getPriorApplicationCount(userId, excludeApplicationId = null) {
+  const placeholders = PRIOR_LOAN_STATUSES.map(() => '?').join(', ');
+  const params = [userId, ...PRIOR_LOAN_STATUSES];
+  let query = `
+    SELECT COUNT(*) AS total
+    FROM loan_applications
+    WHERE user_id = ? AND status IN (${placeholders})
+  `;
+
+  if (excludeApplicationId) {
+    query += ' AND id != ?';
+    params.push(excludeApplicationId);
+  }
+
+  const [rows] = await pool.execute(query, params);
 
   return Number(rows[0].total) || 0;
+}
+
+async function buildLoanPricing(userId, excludeApplicationId = null) {
+  const priorApplicationCount = await getPriorApplicationCount(userId, excludeApplicationId);
+  const limitMeta = buildLimitMeta(priorApplicationCount);
+  const interestRate = getInterestRateForApplicant(priorApplicationCount);
+  const namfisaFeeRate = await getNamfisaFeeRate();
+
+  return {
+    ...limitMeta,
+    priorApplicationCount,
+    interestRate,
+    interestPercent: Math.round(interestRate * 100),
+    namfisaFeeRate,
+    namfisaFeePercent: Math.round(namfisaFeeRate * 10000) / 100,
+  };
 }
 
 function buildLimitMeta(priorApplicationCount) {
@@ -313,8 +344,13 @@ async function getDashboardSummary(userId) {
     .filter((app) => app.status === 'closed')
     .reduce((sum, app) => sum + Number(app.total_repayable), 0);
 
-  const priorApplicationCount = applications.filter((app) => app.status !== 'draft').length;
+  const pendingId = pendingApplication?.id || null;
+  const priorApplicationCount = applications.filter(
+    (app) => PRIOR_LOAN_STATUSES.includes(app.status) && app.id !== pendingId
+  ).length;
   const { preApprovedLimit, applicantTier, limitNote } = buildLimitMeta(priorApplicationCount);
+  const interestRate = getInterestRateForApplicant(priorApplicationCount);
+  const namfisaFeeRate = await getNamfisaFeeRate();
   const lendingPool = await getLendingPoolSummary();
   const effectiveMaxLoanAmount = getEffectiveMaxLoanAmount(
     preApprovedLimit,
@@ -346,6 +382,11 @@ async function getDashboardSummary(userId) {
     lendingPoolRemainingFormatted: lendingPool.remainingAmountFormatted,
     applicantTier,
     limitNote,
+    interestRate,
+    interestPercent: Math.round(interestRate * 100),
+    namfisaFeeRate,
+    namfisaFeePercent: Math.round(namfisaFeeRate * 10000) / 100,
+    canEditPendingApplication: Boolean(pendingApplication),
     activeLoanBalance,
     nextPayment,
     totalRepaid: closedTotal,
@@ -431,13 +472,13 @@ async function getFinancialInsights(userId) {
   const totalRepayable = rows.reduce((sum, row) => sum + Number(row.total_repayable), 0);
   const totalInterestAndFees = totalRepayable - totalBorrowed;
   const approvedOrActiveCount = rows.filter((row) =>
-    ['approved', 'active', 'closed'].includes(row.status)
+    PRIOR_LOAN_STATUSES.includes(row.status)
   ).length;
   const applicationCount = rows.length;
   const approvalRate = applicationCount
     ? Math.round((approvedOrActiveCount / applicationCount) * 100)
     : 0;
-  const limitMeta = buildLimitMeta(applicationCount);
+  const limitMeta = buildLimitMeta(approvedOrActiveCount);
 
   return {
     ...limitMeta,
@@ -472,44 +513,19 @@ function formatApplication(row, paymentRows = []) {
     totalRepayableFormatted: formatCurrency(row.total_repayable),
     monthlyPayment: Number(row.monthly_payment),
     monthlyPaymentFormatted: formatCurrency(row.monthly_payment),
-    loanPurpose: row.loan_purpose || (row.is_emergency ? 'Emergency Loan' : 'Personal Loan'),
-    isEmergency: Boolean(row.is_emergency),
-    emergencyNote: row.emergency_note,
+    loanPurpose: row.loan_purpose || 'Personal Loan',
+    documents: parseStoredDocuments(row.application_documents),
     status: row.status,
     displayStatus: getUserDisplayStatus(row.status),
     decisionReason: row.decision_reason || '',
     deductionDates: mergeDeductionDatesWithPayments(row.deduction_dates, paymentRows),
     createdAt: row.created_at,
+    canUpdate: row.status === 'submitted',
+    canDelete: row.status === 'submitted',
   };
 }
 
-async function submitApplication(userId, payload) {
-  const {
-    loanAmount,
-    repaymentTermMonths,
-    isEmergency,
-    emergencyNote,
-    status = 'submitted',
-    documents,
-  } = payload;
-
-  if (isEmergency && !emergencyNote?.trim()) {
-    const error = new Error('Emergency description is required for emergency requests');
-    error.status = 400;
-    throw error;
-  }
-
-  const normalizedDocuments = normalizeDocumentsInput(documents);
-
-  if (status === 'submitted') {
-    validateSubmittedDocuments(normalizedDocuments, Boolean(isEmergency));
-  }
-
-  await assertUserCanApply(userId);
-
-  const priorApplicationCount = await getPriorApplicationCount(userId);
-  const { preApprovedLimit } = buildLimitMeta(priorApplicationCount);
-
+async function assertLoanAmountAllowed(loanAmount, preApprovedLimit) {
   if (Number(loanAmount) < MIN_LOAN_AMOUNT) {
     const error = new Error(`Loan amount must be at least N$${MIN_LOAN_AMOUNT}`);
     error.status = 400;
@@ -538,16 +554,39 @@ async function submitApplication(userId, payload) {
     throw error;
   }
 
-  const summary = calculateLoanSummary(loanAmount, repaymentTermMonths);
+  return { lendingPool, effectiveMaxLoanAmount };
+}
 
-  const loanPurpose = isEmergency ? 'Emergency Loan' : 'Personal Loan';
+async function submitApplication(userId, payload) {
+  const {
+    loanAmount,
+    repaymentTermMonths,
+    status = 'submitted',
+    documents,
+  } = payload;
+
+  const normalizedDocuments = normalizeDocumentsInput(documents);
+
+  if (status === 'submitted') {
+    validateSubmittedDocuments(normalizedDocuments);
+  }
+
+  await assertUserCanApply(userId);
+
+  const pricing = await buildLoanPricing(userId);
+  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit);
+
+  const summary = calculateLoanSummary(loanAmount, repaymentTermMonths, {
+    interestRate: pricing.interestRate,
+    namfisaFeeRate: pricing.namfisaFeeRate,
+  });
 
   const [result] = await pool.execute(
     `INSERT INTO loan_applications (
       user_id, loan_amount, repayment_term_months,
       interest_amount, namfisa_fee, total_repayable, monthly_payment,
       is_emergency, emergency_note, loan_purpose, application_documents, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
     [
       userId,
       loanAmount,
@@ -556,9 +595,7 @@ async function submitApplication(userId, payload) {
       summary.namfisaFee,
       summary.totalRepayable,
       summary.monthly,
-      isEmergency ? 1 : 0,
-      emergencyNote?.trim() || null,
-      loanPurpose,
+      'Personal Loan',
       normalizedDocuments ? JSON.stringify(normalizedDocuments) : null,
       status,
     ]
@@ -570,6 +607,125 @@ async function submitApplication(userId, payload) {
   );
 
   return formatApplication(rows[0]);
+}
+
+async function getOwnedPendingApplication(userId, applicationId) {
+  const [rows] = await pool.execute(
+    `SELECT * FROM loan_applications
+     WHERE id = ? AND user_id = ?
+     LIMIT 1`,
+    [applicationId, userId]
+  );
+
+  if (!rows[0]) {
+    const error = new Error('Application not found');
+    error.status = 404;
+    throw error;
+  }
+
+  if (rows[0].status !== 'submitted') {
+    const error = new Error('Only pending applications can be updated or deleted');
+    error.status = 400;
+    throw error;
+  }
+
+  return rows[0];
+}
+
+async function updateApplication(userId, applicationId, payload) {
+  const existing = await getOwnedPendingApplication(userId, applicationId);
+  const {
+    loanAmount,
+    repaymentTermMonths,
+    documents,
+  } = payload;
+
+  const existingDocuments = parseStoredDocuments(existing.application_documents);
+  const uploadedDocuments = normalizeDocumentsInput(documents) || {};
+  const hasNewDocuments = Object.keys(uploadedDocuments).length > 0;
+  const mergedDocuments = {
+    ...existingDocuments,
+    ...uploadedDocuments,
+  };
+
+  validateSubmittedDocuments(mergedDocuments);
+
+  const nextLoanAmount = Number(loanAmount);
+  const nextTermMonths = Number(repaymentTermMonths);
+  const amountUnchanged = Number(existing.loan_amount) === nextLoanAmount;
+  const termUnchanged = Number(existing.repayment_term_months) === nextTermMonths;
+
+  if (amountUnchanged && termUnchanged && !hasNewDocuments) {
+    return {
+      updated: false,
+      application: formatApplication(existing),
+      message: 'No changes were made. Update the amount, term, or documents before saving.',
+    };
+  }
+
+  const pricing = await buildLoanPricing(userId, applicationId);
+  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit);
+
+  const summary = calculateLoanSummary(loanAmount, repaymentTermMonths, {
+    interestRate: pricing.interestRate,
+    namfisaFeeRate: pricing.namfisaFeeRate,
+  });
+
+  await pool.execute(
+    `UPDATE loan_applications
+     SET loan_amount = ?,
+         repayment_term_months = ?,
+         interest_amount = ?,
+         namfisa_fee = ?,
+         total_repayable = ?,
+         monthly_payment = ?,
+         is_emergency = 0,
+         emergency_note = NULL,
+         loan_purpose = 'Personal Loan',
+         application_documents = ?,
+         status = 'submitted'
+     WHERE id = ? AND user_id = ?`,
+    [
+      loanAmount,
+      repaymentTermMonths,
+      summary.interest,
+      summary.namfisaFee,
+      summary.totalRepayable,
+      summary.monthly,
+      JSON.stringify(mergedDocuments),
+      applicationId,
+      userId,
+    ]
+  );
+
+  if (hasNewDocuments) {
+    deleteReplacedDocuments(existingDocuments, uploadedDocuments);
+  }
+
+  const [rows] = await pool.execute(
+    'SELECT * FROM loan_applications WHERE id = ?',
+    [applicationId]
+  );
+
+  return {
+    updated: true,
+    application: formatApplication(rows[0]),
+    message: 'Loan application updated successfully',
+  };
+}
+
+async function deleteApplication(userId, applicationId) {
+  const existing = await getOwnedPendingApplication(userId, applicationId);
+  const existingDocuments = parseStoredDocuments(existing.application_documents);
+
+  await pool.execute(
+    'DELETE FROM loan_applications WHERE id = ? AND user_id = ? AND status = ?',
+    [applicationId, userId, 'submitted']
+  );
+
+  deleteStoredDocuments(existingDocuments);
+
+  return { id: applicationId };
 }
 
 async function getApplications(userId) {
@@ -590,27 +746,122 @@ async function getApplications(userId) {
   return rows.map((row) => formatApplication(row, paymentsByApplication[row.id] || []));
 }
 
+const MAX_NOMINATIONS_PER_YEAR = 2;
+
 function formatNomination(row) {
   return {
     id: row.id,
     name: row.nominee_name,
+    region: row.nominee_region || '',
     town: row.nominee_town,
+    contactPerson: row.contact_person || '',
+    contactPersonPhone: row.contact_person_phone || '',
     reason: row.reason,
     status: row.status,
     nominatedAt: row.created_at,
   };
 }
 
-async function submitNomination(userId, { nomineeName, nomineeTown, reason }) {
+async function countNominationsForYear(userId, year = new Date().getFullYear()) {
+  const [rows] = await pool.execute(
+    `SELECT COUNT(*) AS total
+     FROM community_nominations
+     WHERE user_id = ?
+       AND YEAR(created_at) = ?`,
+    [userId, year]
+  );
+
+  return Number(rows[0].total);
+}
+
+async function submitNomination(
+  userId,
+  { nomineeName, nomineeRegion, nomineeTown, contactPerson, contactPersonPhone, reason }
+) {
+  const yearCount = await countNominationsForYear(userId);
+
+  if (yearCount >= MAX_NOMINATIONS_PER_YEAR) {
+    const error = new Error(
+      `You can submit up to ${MAX_NOMINATIONS_PER_YEAR} nominations per year. You can update your existing nominations instead.`
+    );
+    error.status = 409;
+    throw error;
+  }
+
   const [result] = await pool.execute(
-    `INSERT INTO community_nominations (user_id, nominee_name, nominee_town, reason)
-     VALUES (?, ?, ?, ?)`,
-    [userId, nomineeName.trim(), nomineeTown.trim(), reason.trim()]
+    `INSERT INTO community_nominations
+      (user_id, nominee_name, nominee_region, nominee_town, contact_person, contact_person_phone, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      userId,
+      nomineeName.trim(),
+      nomineeRegion.trim(),
+      nomineeTown.trim(),
+      contactPerson.trim(),
+      contactPersonPhone.trim(),
+      reason.trim(),
+    ]
   );
 
   const [rows] = await pool.execute(
     'SELECT * FROM community_nominations WHERE id = ?',
     [result.insertId]
+  );
+
+  return formatNomination(rows[0]);
+}
+
+async function updateNomination(
+  userId,
+  nominationId,
+  { nomineeName, nomineeRegion, nomineeTown, contactPerson, contactPersonPhone, reason }
+) {
+  const [existingRows] = await pool.execute(
+    `SELECT * FROM community_nominations
+     WHERE id = ? AND user_id = ?
+     LIMIT 1`,
+    [nominationId, userId]
+  );
+
+  if (!existingRows[0]) {
+    const error = new Error('Nomination not found');
+    error.status = 404;
+    throw error;
+  }
+
+  const nominationYear = new Date(existingRows[0].created_at).getFullYear();
+  const currentYear = new Date().getFullYear();
+
+  if (nominationYear !== currentYear) {
+    const error = new Error('You can only update nominations from the current year');
+    error.status = 400;
+    throw error;
+  }
+
+  await pool.execute(
+    `UPDATE community_nominations
+     SET nominee_name = ?,
+         nominee_region = ?,
+         nominee_town = ?,
+         contact_person = ?,
+         contact_person_phone = ?,
+         reason = ?
+     WHERE id = ? AND user_id = ?`,
+    [
+      nomineeName.trim(),
+      nomineeRegion.trim(),
+      nomineeTown.trim(),
+      contactPerson.trim(),
+      contactPersonPhone.trim(),
+      reason.trim(),
+      nominationId,
+      userId,
+    ]
+  );
+
+  const [rows] = await pool.execute(
+    'SELECT * FROM community_nominations WHERE id = ?',
+    [nominationId]
   );
 
   return formatNomination(rows[0]);
@@ -624,7 +875,15 @@ async function getNominations(userId) {
     [userId]
   );
 
-  return rows.map(formatNomination);
+  const yearCount = await countNominationsForYear(userId);
+
+  return {
+    nominations: rows.map(formatNomination),
+    yearLimit: MAX_NOMINATIONS_PER_YEAR,
+    yearCount,
+    remaining: Math.max(0, MAX_NOMINATIONS_PER_YEAR - yearCount),
+    year: new Date().getFullYear(),
+  };
 }
 
 function formatIssue(row) {
@@ -670,6 +929,64 @@ async function getIssues(userId) {
   return rows.map(formatIssue);
 }
 
+function getSuggestionDisplayStatus(status) {
+  if (status === 'reviewed') {
+    return 'Reviewed';
+  }
+
+  if (status === 'implemented') {
+    return 'Implemented';
+  }
+
+  return 'Pending Review';
+}
+
+function formatSuggestion(row) {
+  return {
+    id: row.id,
+    suggestion: row.suggestion,
+    status: row.status,
+    displayStatus: getSuggestionDisplayStatus(row.status),
+    adminComment: row.admin_comment || '',
+    submittedAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function submitSuggestion(userId, { suggestion }) {
+  const trimmed = suggestion?.trim();
+
+  if (!trimmed) {
+    const error = new Error('Suggestion is required');
+    error.status = 400;
+    throw error;
+  }
+
+  const [result] = await pool.execute(
+    `INSERT INTO system_suggestions (user_id, suggestion, status)
+     VALUES (?, ?, 'pending')`,
+    [userId, trimmed]
+  );
+
+  const [rows] = await pool.execute(
+    'SELECT * FROM system_suggestions WHERE id = ?',
+    [result.insertId]
+  );
+
+  return formatSuggestion(rows[0]);
+}
+
+async function getSuggestions(userId) {
+  const [rows] = await pool.execute(
+    `SELECT * FROM system_suggestions
+     WHERE user_id = ?
+     ORDER BY created_at DESC`,
+    [userId]
+  );
+
+  return rows.map(formatSuggestion);
+}
+
 module.exports = {
   ACTIVE_LOAN_STATUSES,
   PENDING_APPLICATION_STATUSES,
@@ -681,10 +998,16 @@ module.exports = {
   getDashboardSummary,
   getFinancialInsights,
   submitApplication,
+  updateApplication,
+  deleteApplication,
   getApplications,
   submitNomination,
+  updateNomination,
   getNominations,
+  MAX_NOMINATIONS_PER_YEAR,
   submitIssue,
   getIssues,
+  submitSuggestion,
+  getSuggestions,
   calculateLoanSummary,
 };

@@ -1,4 +1,18 @@
 const inquiryService = require('../services/inquiryService');
+const loanFeeSettingsService = require('../services/loanFeeSettingsService');
+
+async function getPublicLoanFees(req, res) {
+  const settings = await loanFeeSettingsService.getPublicLoanFeeSettings();
+
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=30');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+
+  res.status(200).json({
+    success: true,
+    data: settings,
+  });
+}
 
 async function submitContact(req, res) {
   await inquiryService.submitContact(req.body);
@@ -19,6 +33,7 @@ async function submitComplaint(req, res) {
 }
 
 module.exports = {
+  getPublicLoanFees,
   submitContact,
   submitComplaint,
 };

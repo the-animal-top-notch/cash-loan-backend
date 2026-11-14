@@ -1,4 +1,5 @@
 const { body } = require('express-validator');
+const { passwordStrengthValidator } = require('../utils/passwordPolicy');
 
 const phoneValidator = body('phone')
   .trim()
@@ -9,7 +10,8 @@ const phoneValidator = body('phone')
 
 const passwordValidator = body('password')
   .isLength({ min: 8 })
-  .withMessage('Password must be at least 8 characters');
+  .withMessage('Password must be at least 8 characters')
+  .custom(passwordStrengthValidator('password'));
 
 const otpValidator = body('otp')
   .trim()
@@ -45,7 +47,6 @@ const registerRules = [
   otpValidator,
   body('firstName').optional().trim().isLength({ max: 100 }),
   body('lastName').optional().trim().isLength({ max: 100 }),
-  body('username').optional().trim().isLength({ min: 3, max: 100 }),
   body('age').optional().isInt({ min: 18, max: 120 }).withMessage('Age must be between 18 and 120'),
   body('region').optional().trim().isLength({ max: 100 }),
   body('town').optional().trim().isLength({ max: 100 }),
@@ -61,7 +62,8 @@ const resetPasswordRules = [
   otpValidator,
   body('newPassword')
     .isLength({ min: 8 })
-    .withMessage('New password must be at least 8 characters'),
+    .withMessage('New password must be at least 8 characters')
+    .custom(passwordStrengthValidator('newPassword')),
 ];
 
 const adminLoginRules = [
@@ -78,7 +80,8 @@ const adminResetPasswordRules = [
   otpValidator,
   body('newPassword')
     .isLength({ min: 8 })
-    .withMessage('New password must be at least 8 characters'),
+    .withMessage('New password must be at least 8 characters')
+    .custom(passwordStrengthValidator('newPassword')),
 ];
 
 const adminVerifyOtpRules = [

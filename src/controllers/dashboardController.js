@@ -1,4 +1,5 @@
 const dashboardService = require('../services/dashboardService');
+const authService = require('../services/authService');
 const { getUploadedIssueImagePath } = require('../middleware/issueUpload');
 const { buildDocumentsFromFiles } = require('../utils/loanDocuments');
 
@@ -26,8 +27,6 @@ async function applyForLoan(req, res) {
   const application = await dashboardService.submitApplication(req.user.userId, {
     loanAmount: req.body.loanAmount,
     repaymentTermMonths: req.body.repaymentTermMonths,
-    isEmergency: req.body.isEmergency,
-    emergencyNote: req.body.emergencyNote,
     status: req.body.status || 'submitted',
     documents,
   });
@@ -36,6 +35,48 @@ async function applyForLoan(req, res) {
     success: true,
     message: 'Loan application submitted successfully',
     data: application,
+  });
+}
+
+async function updateLoanApplication(req, res) {
+  const applicationId = Number(req.params.id);
+
+  if (!Number.isInteger(applicationId) || applicationId <= 0) {
+    const error = new Error('Invalid application id');
+    error.status = 400;
+    throw error;
+  }
+
+  const documents = buildDocumentsFromFiles(req.files);
+
+  const result = await dashboardService.updateApplication(req.user.userId, applicationId, {
+    loanAmount: req.body.loanAmount,
+    repaymentTermMonths: req.body.repaymentTermMonths,
+    documents,
+  });
+
+  res.json({
+    success: true,
+    updated: result.updated,
+    message: result.message,
+    data: result.application,
+  });
+}
+
+async function deleteLoanApplication(req, res) {
+  const applicationId = Number(req.params.id);
+
+  if (!Number.isInteger(applicationId) || applicationId <= 0) {
+    const error = new Error('Invalid application id');
+    error.status = 400;
+    throw error;
+  }
+
+  await dashboardService.deleteApplication(req.user.userId, applicationId);
+
+  res.json({
+    success: true,
+    message: 'Loan application deleted successfully',
   });
 }
 
@@ -54,6 +95,28 @@ async function submitNomination(req, res) {
   res.status(201).json({
     success: true,
     message: 'Nomination submitted successfully',
+    data: nomination,
+  });
+}
+
+async function updateNomination(req, res) {
+  const nominationId = Number(req.params.id);
+
+  if (!Number.isInteger(nominationId) || nominationId <= 0) {
+    const error = new Error('Invalid nomination id');
+    error.status = 400;
+    throw error;
+  }
+
+  const nomination = await dashboardService.updateNomination(
+    req.user.userId,
+    nominationId,
+    req.body
+  );
+
+  res.json({
+    success: true,
+    message: 'Nomination updated successfully',
     data: nomination,
   });
 }
@@ -92,13 +155,70 @@ async function getIssues(req, res) {
   });
 }
 
+async function submitSuggestion(req, res) {
+  const suggestion = await dashboardService.submitSuggestion(req.user.userId, {
+    suggestion: req.body.suggestion,
+  });
+
+  res.status(201).json({
+    success: true,
+    message: 'Suggestion submitted successfully',
+    data: suggestion,
+  });
+}
+
+async function getSuggestions(req, res) {
+  const suggestions = await dashboardService.getSuggestions(req.user.userId);
+
+  res.json({
+    success: true,
+    data: suggestions,
+  });
+}
+
+async function getProfile(req, res) {
+  const profile = await authService.getProfile(req.user.userId);
+
+  res.json({
+    success: true,
+    data: profile,
+  });
+}
+
+async function updateProfile(req, res) {
+  const profile = await authService.updateProfile(req.user.userId, req.body);
+
+  res.json({
+    success: true,
+    message: 'Profile updated successfully',
+    data: profile,
+  });
+}
+
+async function changePassword(req, res) {
+  const result = await authService.changeUserPassword(req.user.userId, req.body);
+
+  res.json({
+    success: true,
+    message: result.message,
+  });
+}
+
 module.exports = {
   getDashboard,
   getFinancialInsights,
   applyForLoan,
+  updateLoanApplication,
+  deleteLoanApplication,
   getLoanApplications,
   submitNomination,
+  updateNomination,
   getNominations,
   submitIssue,
   getIssues,
+  submitSuggestion,
+  getSuggestions,
+  getProfile,
+  updateProfile,
+  changePassword,
 };

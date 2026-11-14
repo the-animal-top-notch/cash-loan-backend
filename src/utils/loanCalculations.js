@@ -1,4 +1,6 @@
-const INTEREST_RATE = 0.3;
+const FIRST_TIME_INTEREST_RATE = 0.25;
+const STANDARD_INTEREST_RATE = 0.3;
+const INTEREST_RATE = STANDARD_INTEREST_RATE;
 const NAMFISA_FEE_RATE = 0.01;
 
 const LIMIT_FIRST_TIME = 5000;
@@ -38,11 +40,25 @@ function getApplicantTier(priorApplicationCount) {
   return 3;
 }
 
-function calculateLoanSummary(principal, months) {
+function getInterestRateForApplicant(priorApplicationCount) {
+  return getApplicantTier(priorApplicationCount) === 1
+    ? FIRST_TIME_INTEREST_RATE
+    : STANDARD_INTEREST_RATE;
+}
+
+function calculateLoanSummary(principal, months, options = {}) {
   const amount = Number(principal) || 0;
   const term = Number(months) || 0;
-  const interest = roundMoney(amount * INTEREST_RATE);
-  const namfisaFee = roundMoney(amount * NAMFISA_FEE_RATE);
+  const interestRate = Number(options.interestRate);
+  const namfisaFeeRate = Number(options.namfisaFeeRate);
+  const resolvedInterestRate = Number.isFinite(interestRate)
+    ? interestRate
+    : STANDARD_INTEREST_RATE;
+  const resolvedNamfisaFeeRate = Number.isFinite(namfisaFeeRate)
+    ? namfisaFeeRate
+    : NAMFISA_FEE_RATE;
+  const interest = roundMoney(amount * resolvedInterestRate);
+  const namfisaFee = roundMoney(amount * resolvedNamfisaFeeRate);
   const totalRepayable = roundMoney(amount + interest + namfisaFee);
   const monthly = term > 0 ? roundMoney(totalRepayable / term) : 0;
 
@@ -51,10 +67,14 @@ function calculateLoanSummary(principal, months) {
     namfisaFee,
     totalRepayable,
     monthly,
+    interestRate: resolvedInterestRate,
+    namfisaFeeRate: resolvedNamfisaFeeRate,
   };
 }
 
 module.exports = {
+  FIRST_TIME_INTEREST_RATE,
+  STANDARD_INTEREST_RATE,
   INTEREST_RATE,
   NAMFISA_FEE_RATE,
   LIMIT_FIRST_TIME,
@@ -63,6 +83,7 @@ module.exports = {
   MIN_LOAN_AMOUNT,
   getPreApprovedLimit,
   getApplicantTier,
+  getInterestRateForApplicant,
   calculateLoanSummary,
   roundMoney,
 };

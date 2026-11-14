@@ -15,7 +15,8 @@ const {
 } = require('../validators/authValidators');
 const { validateRequest, asyncHandler } = require('../middleware/validate');
 const {
-  authLimiter,
+  loginLimiter,
+  registerLimiter,
   otpLimiter,
   passwordResetLimiter,
 } = require('../middleware/security');
@@ -40,7 +41,7 @@ router.post(
 
 router.post(
   '/register',
-  authLimiter,
+  registerLimiter,
   registerRules,
   validateRequest,
   asyncHandler(authController.register)
@@ -48,7 +49,7 @@ router.post(
 
 router.post(
   '/login',
-  authLimiter,
+  loginLimiter,
   loginRules,
   validateRequest,
   asyncHandler(authController.login)
@@ -56,15 +57,21 @@ router.post(
 
 router.post(
   '/refresh',
-  authLimiter,
   refreshTokenRules,
   validateRequest,
   asyncHandler(authController.refresh)
 );
 
 router.post(
+  '/logout',
+  refreshTokenRules,
+  validateRequest,
+  asyncHandler(authController.logout)
+);
+
+router.post(
   '/admin/login',
-  authLimiter,
+  loginLimiter,
   adminLoginRules,
   validateRequest,
   asyncHandler(authController.adminLogin)

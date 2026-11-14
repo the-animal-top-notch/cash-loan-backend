@@ -1,7 +1,14 @@
 const pool = require('../config/db');
 const config = require('../config');
 const callExternalApi = require('./connectSMS');
-const { generateOtp, normalizePhone, formatPhoneForSms, otpExpiryDate } = require('../utils/helpers');
+const {
+  generateOtp,
+  hashOtp,
+  timingSafeEqualString,
+  normalizePhone,
+  formatPhoneForSms,
+  otpExpiryDate,
+} = require('../utils/helpers');
 
 const VALID_PURPOSES = ['registration', 'login', 'password_reset'];
 
@@ -22,6 +29,7 @@ async function sendOtp(phone, purpose) {
 
   const normalizedPhone = normalizePhone(phone);
   const code = generateOtp();
+  const codeHash = hashOtp(code);
   const expiresAt = otpExpiryDate();
 
   const connection = await pool.getConnection();
@@ -31,9 +39,9 @@ async function sendOtp(phone, purpose) {
     await invalidateExistingOtps(connection, normalizedPhone, purpose);
 
     await connection.execute(
-      `INSERT INTO otp_codes (phone, code, purpose, expires_at)
-       VALUES (?, ?, ?, ?)`,
-      [normalizedPhone, code, purpose, expiresAt]
+      `INSERT INTO otp_codes (phone, code, purpose, expires_at, attempt_count)
+       VALUES (?, ?, ?, ?, 0)`,
+      [normalizedPhone, codeHash, purpose, expiresAt]
     );
 
     await connection.commit();
@@ -44,7 +52,6 @@ async function sendOtp(phone, purpose) {
       phone: normalizedPhone,
       purpose,
       expiresInMinutes: config.otp.expiryMinutes,
-      ...(config.nodeEnv === 'development' && { otp: code }),
     };
   } catch (err) {
     await connection.rollback();
@@ -69,7 +76,7 @@ async function deliverOtp(phone, code, purpose) {
 
 async function getLatestOtpRecord(normalizedPhone, purpose) {
   const [rows] = await pool.execute(
-    `SELECT id, code, expires_at, is_used, is_verified
+    `SELECT id, code, expires_at, is_used, is_verified, attempt_count
      FROM otp_codes
      WHERE phone = ? AND purpose = ?
      ORDER BY created_at DESC
@@ -80,7 +87,22 @@ async function getLatestOtpRecord(normalizedPhone, purpose) {
   return rows[0] || null;
 }
 
-function assertOtpValid(otpRecord, code) {
+function looksLikeSha256Hash(value) {
+  return /^[a-f0-9]{64}$/i.test(String(value || ''));
+}
+
+function codesMatch(storedCode, providedCode) {
+  const trimmed = String(providedCode).trim();
+
+  if (looksLikeSha256Hash(storedCode)) {
+    return timingSafeEqualString(storedCode, hashOtp(trimmed));
+  }
+
+  // Legacy plaintext rows (pre-migration) until they expire/are replaced.
+  return timingSafeEqualString(storedCode, trimmed);
+}
+
+async function assertOtpValid(otpRecord, code) {
   if (!otpRecord) {
     const error = new Error('OTP not found. Request a new code.');
     error.status = 400;
@@ -99,7 +121,24 @@ function assertOtpValid(otpRecord, code) {
     throw error;
   }
 
-  if (otpRecord.code !== String(code).trim()) {
+  if (Number(otpRecord.attempt_count || 0) >= config.otp.maxAttempts) {
+    await pool.execute('UPDATE otp_codes SET is_used = 1 WHERE id = ?', [otpRecord.id]);
+    const error = new Error('Too many invalid OTP attempts. Request a new code.');
+    error.status = 400;
+    throw error;
+  }
+
+  if (!codesMatch(otpRecord.code, code)) {
+    await pool.execute(
+      'UPDATE otp_codes SET attempt_count = attempt_count + 1 WHERE id = ?',
+      [otpRecord.id]
+    );
+
+    const nextAttempts = Number(otpRecord.attempt_count || 0) + 1;
+    if (nextAttempts >= config.otp.maxAttempts) {
+      await pool.execute('UPDATE otp_codes SET is_used = 1 WHERE id = ?', [otpRecord.id]);
+    }
+
     const error = new Error('Invalid OTP');
     error.status = 400;
     throw error;
@@ -110,9 +149,11 @@ async function verifyOtp(phone, code, purpose) {
   const normalizedPhone = normalizePhone(phone);
   const otpRecord = await getLatestOtpRecord(normalizedPhone, purpose);
 
-  assertOtpValid(otpRecord, code);
+  await assertOtpValid(otpRecord, code);
 
-  await pool.execute('UPDATE otp_codes SET is_verified = 1 WHERE id = ?', [otpRecord.id]);
+  await pool.execute('UPDATE otp_codes SET is_verified = 1, attempt_count = 0 WHERE id = ?', [
+    otpRecord.id,
+  ]);
 
   return { phone: normalizedPhone, purpose, verified: true };
 }
@@ -121,7 +162,7 @@ async function consumeVerifiedOtp(phone, code, purpose) {
   const normalizedPhone = normalizePhone(phone);
   const otpRecord = await getLatestOtpRecord(normalizedPhone, purpose);
 
-  assertOtpValid(otpRecord, code);
+  await assertOtpValid(otpRecord, code);
 
   if (!otpRecord.is_verified) {
     const error = new Error('Phone number not verified. Verify the OTP first.');
@@ -129,10 +170,7 @@ async function consumeVerifiedOtp(phone, code, purpose) {
     throw error;
   }
 
-  await pool.execute(
-    'UPDATE otp_codes SET is_used = 1 WHERE id = ?',
-    [otpRecord.id]
-  );
+  await pool.execute('UPDATE otp_codes SET is_used = 1 WHERE id = ?', [otpRecord.id]);
 
   return { phone: normalizedPhone, purpose, verified: true };
 }
@@ -141,10 +179,10 @@ async function verifyAndConsumeOtp(phone, code, purpose) {
   const normalizedPhone = normalizePhone(phone);
   const otpRecord = await getLatestOtpRecord(normalizedPhone, purpose);
 
-  assertOtpValid(otpRecord, code);
+  await assertOtpValid(otpRecord, code);
 
   await pool.execute(
-    'UPDATE otp_codes SET is_verified = 1, is_used = 1 WHERE id = ?',
+    'UPDATE otp_codes SET is_verified = 1, is_used = 1, attempt_count = 0 WHERE id = ?',
     [otpRecord.id]
   );
 

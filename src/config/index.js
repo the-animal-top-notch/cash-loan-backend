@@ -29,6 +29,7 @@ module.exports = {
   otp: {
     expiryMinutes: parseInt(process.env.OTP_EXPIRY_MINUTES, 10) || 10,
     length: parseInt(process.env.OTP_LENGTH, 10) || 6,
+    maxAttempts: parseInt(process.env.OTP_MAX_ATTEMPTS, 10) || 5,
   },
   smtp: {
     host: process.env.SMTP_HOST || 'smtp.gmail.com',
@@ -48,21 +49,34 @@ module.exports = {
       'http://127.0.0.1:3000',
     ]),
     rateLimit: {
-      windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 15 * 60 * 1000,
-      max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 200,
+      // Default: 100 requests per minute for general API traffic
+      windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 60 * 1000,
+      max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 100,
+    },
+    loginRateLimit: {
+      // Login endpoints: 10 requests per minute
+      windowMs: parseInt(process.env.LOGIN_RATE_LIMIT_WINDOW_MS, 10) || 60 * 1000,
+      max: parseInt(process.env.LOGIN_RATE_LIMIT_MAX, 10) || 10,
     },
     authRateLimit: {
       max: parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 10,
     },
+    registerRateLimit: {
+      // Registration: 10 requests per minute
+      windowMs: parseInt(process.env.REGISTER_RATE_LIMIT_WINDOW_MS, 10) || 60 * 1000,
+      max: parseInt(process.env.REGISTER_RATE_LIMIT_MAX, 10) || 10,
+    },
     otpRateLimit: {
+      // OTP send/verify: 5 requests per minute
       max: parseInt(process.env.OTP_RATE_LIMIT_MAX, 10) || 5,
     },
     passwordResetRateLimit: {
-      max: parseInt(process.env.PASSWORD_RESET_RATE_LIMIT_MAX, 10) || 5,
+      // Forgot/reset password: 10 requests per minute
+      max: parseInt(process.env.PASSWORD_RESET_RATE_LIMIT_MAX, 10) || 10,
     },
     inquiryRateLimit: {
-      max: parseInt(process.env.INQUIRY_RATE_LIMIT_MAX, 10) || 5,
+      max: parseInt(process.env.INQUIRY_RATE_LIMIT_MAX, 10) || 100,
     },
-    jsonBodyLimit: process.env.JSON_BODY_LIMIT || '2mb',
+    jsonBodyLimit: process.env.JSON_BODY_LIMIT || '1mb',
   },
 };

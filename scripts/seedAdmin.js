@@ -2,11 +2,17 @@ require('dotenv').config();
 const bcrypt = require('bcryptjs');
 const mysql = require('mysql2/promise');
 
-const ADMIN_EMAIL = 'admin@gmail.com';
-const ADMIN_PASSWORD = 'Password123!';
-const ADMIN_PHONE = '264000000001';
+const ADMIN_EMAIL = process.env.SEED_ADMIN_EMAIL || 'admin@example.com';
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD || '';
+const ADMIN_PHONE = process.env.SEED_ADMIN_PHONE || '264000000001';
 
 async function seedAdmin() {
+  if (!ADMIN_PASSWORD || ADMIN_PASSWORD.length < 12) {
+    throw new Error(
+      'Set SEED_ADMIN_PASSWORD in .env to a strong password (at least 12 characters) before seeding'
+    );
+  }
+
   const connection = await mysql.createConnection({
     host: process.env.DB_HOST,
     port: process.env.DB_PORT,

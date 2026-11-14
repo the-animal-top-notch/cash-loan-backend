@@ -2,9 +2,25 @@ const crypto = require('crypto');
 const config = require('../config');
 
 function generateOtp(length = config.otp.length) {
-  const min = Math.pow(10, length - 1);
-  const max = Math.pow(10, length) - 1;
-  return String(Math.floor(min + Math.random() * (max - min + 1)));
+  const digits = Number(length) || 6;
+  const max = 10 ** digits;
+  const value = crypto.randomInt(0, max);
+  return String(value).padStart(digits, '0');
+}
+
+function hashOtp(code) {
+  return crypto.createHash('sha256').update(String(code).trim()).digest('hex');
+}
+
+function timingSafeEqualString(left, right) {
+  const leftBuffer = Buffer.from(String(left));
+  const rightBuffer = Buffer.from(String(right));
+
+  if (leftBuffer.length !== rightBuffer.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(leftBuffer, rightBuffer);
 }
 
 function normalizePhone(phone) {
@@ -64,6 +80,8 @@ function sanitizePagination(page = 1, limit = 20, maxLimit = 100) {
 
 module.exports = {
   generateOtp,
+  hashOtp,
+  timingSafeEqualString,
   normalizePhone,
   formatPhoneForSms,
   otpExpiryDate,

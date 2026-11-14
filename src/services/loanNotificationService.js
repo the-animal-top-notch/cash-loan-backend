@@ -19,9 +19,9 @@ async function sendLoanDecisionSms(applicationRow, status, reason = '') {
   let message;
 
   if (status === 'approved') {
-    message = `Instant Path: Your loan application for N$ ${formatLoanAmount(
+    message = `Instant Path: Your loan of N$ ${formatLoanAmount(
       applicationRow.loan_amount
-    )} has been approved. Log in to your dashboard for details.`;
+    )} has been approved and payment has been completed to your account/EFT. Log in to your dashboard for details.`;
   } else if (status === 'rejected') {
     message = `Instant Path: Your loan application was rejected. Reason: ${reason.trim()}. Log in to your dashboard for details.`;
   } else {

@@ -1,8 +1,10 @@
 const adminService = require('../services/adminService');
 const lendingPoolService = require('../services/lendingPoolService');
+const loanFeeSettingsService = require('../services/loanFeeSettingsService');
 const adminManagementService = require('../services/adminManagementService');
 const adminActivityService = require('../services/adminActivityService');
 const authService = require('../services/authService');
+const { getUploadedProofOfPaymentPath } = require('../middleware/proofOfPaymentUpload');
 
 async function getOverview(req, res) {
   const stats = await adminService.getOverviewStats();
@@ -54,11 +56,14 @@ async function exportApplicationById(req, res) {
 }
 
 async function updateApplicationStatus(req, res) {
+  const uploadedProof = getUploadedProofOfPaymentPath(req.file);
+
   const application = await adminService.updateApplicationStatus(
     req.params.id,
     req.body.status,
     req.body.reason,
-    req.body.deductionDates
+    req.body.deductionDates,
+    uploadedProof?.path || null
   );
 
   res.json({
@@ -116,6 +121,25 @@ async function updateLendingPool(req, res) {
     success: true,
     message: 'Available to loan updated successfully',
     data: summary,
+  });
+}
+
+async function getLoanFees(req, res) {
+  const settings = await loanFeeSettingsService.getLoanFeeSettings();
+
+  res.json({
+    success: true,
+    data: settings,
+  });
+}
+
+async function updateLoanFees(req, res) {
+  const settings = await loanFeeSettingsService.updateNamfisaFeePercent(req.body.namfisaFeePercent);
+
+  res.json({
+    success: true,
+    message: 'NAMFISA fee updated successfully',
+    data: settings,
   });
 }
 
@@ -219,6 +243,30 @@ async function updateIssue(req, res) {
   });
 }
 
+async function getSuggestions(req, res) {
+  const page = parseInt(req.query.page, 10) || 1;
+  const limit = parseInt(req.query.limit, 10) || 20;
+  const search = req.query.search || '';
+  const status = req.query.status || '';
+
+  const data = await adminService.getSuggestions({ search, page, limit, status });
+
+  res.json({
+    success: true,
+    data,
+  });
+}
+
+async function updateSuggestion(req, res) {
+  const suggestion = await adminService.updateSuggestion(req.params.id, req.body);
+
+  res.json({
+    success: true,
+    message: 'Suggestion updated successfully',
+    data: suggestion,
+  });
+}
+
 async function getApplicationPayments(req, res) {
   const { getLoanPayments } = require('../utils/loanPayments');
   const { payments, summary } = await getLoanPayments(req.params.id);
@@ -251,6 +299,8 @@ module.exports = {
   getUserReview,
   getLendingPool,
   updateLendingPool,
+  getLoanFees,
+  updateLoanFees,
   getAdmins,
   createAdmin,
   updateAdmin,
@@ -260,6 +310,8 @@ module.exports = {
   getActivityStats,
   getIssues,
   updateIssue,
+  getSuggestions,
+  updateSuggestion,
   getApplicationPayments,
   markPaymentReceived,
 };

@@ -39,9 +39,9 @@ function getLoanPurpose(row) {
   return 'Personal Loan';
 }
 
-function getDisplayStatus(status, isEmergency) {
+function getDisplayStatus(status) {
   if (status === 'submitted') {
-    return isEmergency ? 'Action Required' : 'Pending Review';
+    return 'Pending Review';
   }
 
   if (status === 'approved' || status === 'active') {
@@ -106,12 +106,14 @@ function formatApplication(row) {
     purpose: getLoanPurpose(row),
     submissionDate: row.created_at,
     status: row.status,
-    displayStatus: getDisplayStatus(row.status, Boolean(row.is_emergency)),
+    displayStatus: getDisplayStatus(row.status),
     actionLabel: getActionLabel(row.status),
     isEmergency: Boolean(row.is_emergency),
     emergencyNote: row.emergency_note || '',
     decisionReason: row.decision_reason || '',
     deductionDates: formatDeductionDatesForResponse(row.deduction_dates),
+    proofOfPaymentPath: row.proof_of_payment_path || '',
+    proofOfPaymentUrl: row.proof_of_payment_path || null,
     documents: formatDocumentsForReview(row.application_documents, Boolean(row.is_emergency)),
   };
 }
@@ -207,7 +209,13 @@ async function getApplications({ search = '', page = 1, limit = 20 }) {
   };
 }
 
-async function updateApplicationStatus(applicationId, status, reason = '', deductionDates = null) {
+async function updateApplicationStatus(
+  applicationId,
+  status,
+  reason = '',
+  deductionDates = null,
+  proofOfPaymentPath = null
+) {
   const allowed = ['submitted', 'approved', 'rejected', 'active', 'closed'];
 
   if (!allowed.includes(status)) {
@@ -217,7 +225,8 @@ async function updateApplicationStatus(applicationId, status, reason = '', deduc
   }
 
   const [existingRows] = await pool.execute(
-    `SELECT id, user_id, status, repayment_term_months, deduction_dates, loan_amount
+    `SELECT id, user_id, status, repayment_term_months, deduction_dates, loan_amount,
+            proof_of_payment_path
      FROM loan_applications
      WHERE id = ?`,
     [applicationId]
@@ -240,13 +249,21 @@ async function updateApplicationStatus(applicationId, status, reason = '', deduc
   }
 
   let storedDeductionDates = existingApplication.deduction_dates;
+  let storedProofOfPaymentPath = existingApplication.proof_of_payment_path || null;
 
   if (status === 'approved') {
+    if (!proofOfPaymentPath) {
+      const error = new Error('Proof of payment image is required to approve this application');
+      error.status = 400;
+      throw error;
+    }
+
     const validatedDates = validateDeductionDates(
       deductionDates,
       Number(existingApplication.repayment_term_months)
     );
     storedDeductionDates = JSON.stringify(validatedDates);
+    storedProofOfPaymentPath = proofOfPaymentPath;
   } else if (status === 'rejected') {
     storedDeductionDates = null;
   }
@@ -264,9 +281,19 @@ async function updateApplicationStatus(applicationId, status, reason = '', deduc
   try {
     [result] = await pool.execute(
       `UPDATE loan_applications
-       SET status = ?, decision_reason = ?, deduction_dates = ?, updated_at = CURRENT_TIMESTAMP
+       SET status = ?,
+           decision_reason = ?,
+           deduction_dates = ?,
+           proof_of_payment_path = ?,
+           updated_at = CURRENT_TIMESTAMP
        WHERE id = ?`,
-      [status, decisionReason, storedDeductionDates, applicationId]
+      [
+        status,
+        decisionReason,
+        storedDeductionDates,
+        storedProofOfPaymentPath,
+        applicationId,
+      ]
     );
   } catch (error) {
     if (reservedFromPool) {
@@ -656,6 +683,134 @@ async function updateIssue(issueId, { status, adminComment }) {
   return formatIssue(rows[0]);
 }
 
+const SUGGESTION_STATUSES = ['pending', 'reviewed', 'implemented'];
+
+function getSuggestionDisplayStatus(status) {
+  if (status === 'reviewed') {
+    return 'Reviewed';
+  }
+
+  if (status === 'implemented') {
+    return 'Implemented';
+  }
+
+  return 'Pending Review';
+}
+
+function formatSuggestion(row) {
+  const firstName = row.first_name || '';
+  const lastName = row.last_name || '';
+  const fullName = `${firstName} ${lastName}`.trim() || row.username || row.phone || 'User';
+
+  return {
+    id: row.id,
+    suggestion: row.suggestion,
+    status: row.status,
+    displayStatus: getSuggestionDisplayStatus(row.status),
+    adminComment: row.admin_comment || '',
+    submittedAt: row.created_at,
+    updatedAt: row.updated_at,
+    submitter: {
+      id: row.user_id,
+      name: fullName,
+      email: row.email || '',
+      phone: row.phone || '',
+      initials: fullName
+        .split(' ')
+        .map((part) => part.charAt(0))
+        .join('')
+        .slice(0, 2)
+        .toUpperCase(),
+    },
+  };
+}
+
+async function getSuggestions({ search = '', page = 1, limit = 20, status = '' }) {
+  const pagination = sanitizePagination(page, limit);
+  const searchTerm = `%${search.trim()}%`;
+  const filters = [];
+  const params = [searchTerm, searchTerm, searchTerm, searchTerm];
+
+  if (status && SUGGESTION_STATUSES.includes(status)) {
+    filters.push('ss.status = ?');
+    params.push(status);
+  }
+
+  const whereClause = `
+    WHERE (
+      ss.suggestion LIKE ?
+      OR u.first_name LIKE ?
+      OR u.last_name LIKE ?
+      OR u.phone LIKE ?
+    )
+    ${filters.length ? `AND ${filters.join(' AND ')}` : ''}
+  `;
+
+  const [countRows] = await pool.execute(
+    `SELECT COUNT(*) AS total
+     FROM system_suggestions ss
+     JOIN users u ON u.id = ss.user_id
+     ${whereClause}`,
+    params
+  );
+
+  const [rows] = await pool.execute(
+    `SELECT ss.*, u.first_name, u.last_name, u.username, u.email, u.phone
+     FROM system_suggestions ss
+     JOIN users u ON u.id = ss.user_id
+     ${whereClause}
+     ORDER BY ss.created_at DESC
+     ${pagination.clause}`,
+    params
+  );
+
+  return {
+    suggestions: rows.map(formatSuggestion),
+    pagination: {
+      page: pagination.page,
+      limit: pagination.limit,
+      total: Number(countRows[0].total),
+      totalPages: Math.ceil(Number(countRows[0].total) / pagination.limit) || 1,
+    },
+  };
+}
+
+async function updateSuggestion(suggestionId, { status, adminComment }) {
+  if (!SUGGESTION_STATUSES.includes(status)) {
+    const error = new Error('Invalid suggestion status');
+    error.status = 400;
+    throw error;
+  }
+
+  const [existingRows] = await pool.execute(
+    'SELECT id FROM system_suggestions WHERE id = ?',
+    [suggestionId]
+  );
+
+  if (existingRows.length === 0) {
+    const error = new Error('Suggestion not found');
+    error.status = 404;
+    throw error;
+  }
+
+  await pool.execute(
+    `UPDATE system_suggestions
+     SET status = ?, admin_comment = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+    [status, adminComment?.trim() || null, suggestionId]
+  );
+
+  const [rows] = await pool.execute(
+    `SELECT ss.*, u.first_name, u.last_name, u.username, u.email, u.phone
+     FROM system_suggestions ss
+     JOIN users u ON u.id = ss.user_id
+     WHERE ss.id = ?`,
+    [suggestionId]
+  );
+
+  return formatSuggestion(rows[0]);
+}
+
 function slugifyFilename(value) {
   return String(value || 'user')
     .toLowerCase()
@@ -715,7 +870,7 @@ function buildApplicationExportRow(row) {
     Emergency: row.is_emergency ? 'Yes' : 'No',
     'Emergency Note': row.emergency_note || '',
     Status: row.status,
-    'Display Status': getDisplayStatus(row.status, Boolean(row.is_emergency)),
+    'Display Status': getDisplayStatus(row.status),
     'Decision Reason': row.decision_reason || '',
     'Certified ID': getDocumentExportValue(documents, 'certifiedId'),
     'Bank Statement': getDocumentExportValue(documents, 'bankStatement'),
@@ -813,4 +968,6 @@ module.exports = {
   updateAdminPhone,
   getIssues,
   updateIssue,
+  getSuggestions,
+  updateSuggestion,
 };

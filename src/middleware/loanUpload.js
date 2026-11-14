@@ -1,24 +1,33 @@
 const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
+const {
+  PUBLIC_ROOT,
+  UPLOADS_ROOT,
+  getMaxUploadBytes,
+  assertSafePdfUpload,
+  sanitizeNumericSegment,
+} = require('../utils/fileSecurity');
 
-const PUBLIC_ROOT = path.join(__dirname, '../../public');
-const UPLOAD_ROOT = path.join(PUBLIC_ROOT, 'uploads/loan-documents');
-const MAX_FILE_SIZE = parseInt(process.env.UPLOAD_MAX_FILE_MB, 10) * 1024 * 1024 || 5 * 1024 * 1024;
+const UPLOAD_ROOT = path.join(UPLOADS_ROOT, 'loan-documents');
+const MAX_FILE_SIZE = getMaxUploadBytes();
 
 const DOCUMENT_FIELDS = [
   { name: 'certifiedId', maxCount: 1 },
   { name: 'bankStatement', maxCount: 1 },
   { name: 'payslip', maxCount: 1 },
-  { name: 'emergencyDoc', maxCount: 1 },
 ];
 
 const storage = multer.diskStorage({
   destination(req, file, callback) {
-    const uploadDir = path.join(UPLOAD_ROOT, String(req.user.userId), String(Date.now()));
-
-    fs.mkdirSync(uploadDir, { recursive: true });
-    callback(null, uploadDir);
+    try {
+      const userId = sanitizeNumericSegment(req.user.userId, 'user id');
+      const uploadDir = path.join(UPLOAD_ROOT, userId, String(Date.now()));
+      fs.mkdirSync(uploadDir, { recursive: true });
+      callback(null, uploadDir);
+    } catch (error) {
+      callback(error);
+    }
   },
   filename(req, file, callback) {
     const safeField = file.fieldname.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -27,7 +36,8 @@ const storage = multer.diskStorage({
 });
 
 function isPdfUpload(file) {
-  return file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf');
+  const extension = path.extname(file.originalname || '').toLowerCase();
+  return file.mimetype === 'application/pdf' && extension === '.pdf';
 }
 
 const upload = multer({
@@ -48,6 +58,30 @@ const upload = multer({
 
 const loanDocumentUpload = upload.fields(DOCUMENT_FIELDS);
 
+function validateUploadedLoanDocuments(req, res, next) {
+  try {
+    Object.values(req.files || {}).forEach((fileList) => {
+      (fileList || []).forEach((file) => assertSafePdfUpload(file));
+    });
+    next();
+  } catch (error) {
+    Object.values(req.files || {}).forEach((fileList) => {
+      (fileList || []).forEach((file) => {
+        try {
+          fs.unlinkSync(file.path);
+        } catch {
+          // ignore cleanup failures
+        }
+      });
+    });
+
+    return res.status(400).json({
+      success: false,
+      message: error.message || 'Unable to upload documents',
+    });
+  }
+}
+
 function normalizeApplyBody(req, res, next) {
   if (req.body.loanAmount !== undefined) {
     req.body.loanAmount = Number(req.body.loanAmount);
@@ -55,14 +89,6 @@ function normalizeApplyBody(req, res, next) {
 
   if (req.body.repaymentTermMonths !== undefined) {
     req.body.repaymentTermMonths = Number(req.body.repaymentTermMonths);
-  }
-
-  if (req.body.isEmergency !== undefined) {
-    req.body.isEmergency = req.body.isEmergency === 'true' || req.body.isEmergency === true;
-  }
-
-  if (req.body.emergencyNote === '') {
-    req.body.emergencyNote = null;
   }
 
   next();
@@ -96,6 +122,7 @@ module.exports = {
   PUBLIC_ROOT,
   UPLOAD_ROOT,
   loanDocumentUpload,
+  validateUploadedLoanDocuments,
   normalizeApplyBody,
   handleLoanUploadError,
 };
