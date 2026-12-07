@@ -1,4 +1,5 @@
 const { body } = require('express-validator');
+const { phoneField } = require('./phoneValidator');
 
 const updateApplicationStatusRules = [
   body('status')
@@ -42,7 +43,7 @@ const createAdminRules = [
     .withMessage('Valid email is required'),
   body('firstName').trim().notEmpty().withMessage('First name is required'),
   body('lastName').trim().notEmpty().withMessage('Last name is required'),
-  body('phone').trim().notEmpty().withMessage('Phone number is required'),
+  phoneField('phone'),
   body('role')
     .trim()
     .notEmpty()
@@ -70,9 +71,7 @@ const changePasswordRules = [
     .withMessage('Passwords do not match'),
 ];
 
-const updateAdminPhoneRules = [
-  body('phone').trim().notEmpty().withMessage('Phone number is required'),
-];
+const updateAdminPhoneRules = [phoneField('phone')];
 
 const updateIssueRules = [
   body('status')

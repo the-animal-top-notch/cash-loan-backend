@@ -23,11 +23,28 @@ function timingSafeEqualString(left, right) {
   return crypto.timingSafeEqual(leftBuffer, rightBuffer);
 }
 
+function compactPhone(phone) {
+  return String(phone || '').trim().replace(/[\s().-]/g, '');
+}
+
+function isValidPhone(phone) {
+  const compact = compactPhone(phone);
+  return /^\+?(?:2648\d{4,11}|0\d{8,14}|\d{9,15})$/.test(compact);
+}
+
 function normalizePhone(phone) {
-  let normalized = phone.replace(/\s+/g, '').replace(/^\+/, '');
+  let normalized = compactPhone(phone).replace(/^\+/, '');
+
+  if (normalized.startsWith('00')) {
+    normalized = normalized.slice(2);
+  }
 
   if (normalized.startsWith('0')) {
     normalized = `264${normalized.slice(1)}`;
+  }
+
+  if (normalized.startsWith('2640')) {
+    normalized = `264${normalized.slice(4)}`;
   }
 
   return normalized;
@@ -82,6 +99,8 @@ module.exports = {
   generateOtp,
   hashOtp,
   timingSafeEqualString,
+  compactPhone,
+  isValidPhone,
   normalizePhone,
   formatPhoneForSms,
   otpExpiryDate,

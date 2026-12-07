@@ -1,4 +1,5 @@
 const { body } = require('express-validator');
+const { phoneField } = require('./phoneValidator');
 
 const ISSUE_TYPES = [
   'Login Problem',
@@ -29,12 +30,7 @@ const nominationRules = [
     .notEmpty()
     .withMessage('Contact person is required')
     .isLength({ max: 100 }),
-  body('contactPersonPhone')
-    .trim()
-    .notEmpty()
-    .withMessage('Contact person phone is required')
-    .matches(/^\+?[0-9]{9,15}$/)
-    .withMessage('Enter a valid phone number'),
+  phoneField('contactPersonPhone', 'Contact person phone is required'),
   body('reason').trim().notEmpty().withMessage('Reason is required').isLength({ max: 2000 }),
 ];
 
@@ -49,12 +45,7 @@ const issueRules = [
 ];
 
 const updateProfileRules = [
-  body('phone')
-    .trim()
-    .notEmpty()
-    .withMessage('Phone number is required')
-    .matches(/^\+?[0-9]{9,15}$/)
-    .withMessage('Enter a valid phone number'),
+  phoneField('phone'),
   body('firstName').trim().notEmpty().withMessage('First name is required').isLength({ max: 100 }),
   body('lastName').trim().notEmpty().withMessage('Last name is required').isLength({ max: 100 }),
   body('age').isInt({ min: 18, max: 120 }).withMessage('Age must be between 18 and 120'),

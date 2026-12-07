@@ -1,4 +1,5 @@
 const { body } = require('express-validator');
+const { phoneField } = require('./phoneValidator');
 
 const nameValidator = body('name')
   .trim()
@@ -15,12 +16,7 @@ const emailValidator = body('email')
   .withMessage('Enter a valid email address')
   .normalizeEmail();
 
-const phoneValidator = body('phone')
-  .trim()
-  .notEmpty()
-  .withMessage('Phone number is required')
-  .matches(/^\+?[0-9\s()-]{7,20}$/)
-  .withMessage('Enter a valid phone number');
+const phoneValidator = phoneField('phone');
 
 const messageValidator = body('message')
   .trim()

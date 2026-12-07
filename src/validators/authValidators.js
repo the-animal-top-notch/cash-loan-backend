@@ -1,12 +1,8 @@
 const { body } = require('express-validator');
 const { passwordStrengthValidator } = require('../utils/passwordPolicy');
+const { phoneField } = require('./phoneValidator');
 
-const phoneValidator = body('phone')
-  .trim()
-  .notEmpty()
-  .withMessage('Phone number is required')
-  .matches(/^\+?[0-9]{9,15}$/)
-  .withMessage('Enter a valid phone number');
+const phoneValidator = phoneField('phone');
 
 const passwordValidator = body('password')
   .isLength({ min: 8 })

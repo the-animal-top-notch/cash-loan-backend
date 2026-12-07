@@ -1,4 +1,4 @@
-const { generateOtp, hashOtp, timingSafeEqualString } = require('../src/utils/helpers');
+const { generateOtp, hashOtp, timingSafeEqualString, isValidPhone, normalizePhone, formatPhoneForSms } = require('../src/utils/helpers');
 const { validatePasswordStrength } = require('../src/utils/passwordPolicy');
 const { assertSecurityConfig } = require('../src/middleware/security');
 const config = require('../src/config');
@@ -17,6 +17,19 @@ describe('security helpers', () => {
     expect(hashed).not.toBe('123456');
     expect(timingSafeEqualString(hashed, hashOtp('123456'))).toBe(true);
     expect(timingSafeEqualString(hashed, hashOtp('000000'))).toBe(false);
+  });
+
+  test('phone numbers starting with +2648 or 2648 are valid and match local numbers', () => {
+    expect(isValidPhone('+264812345678')).toBe(true);
+    expect(isValidPhone('264812345678')).toBe(true);
+    expect(isValidPhone('+264 81 234 5678')).toBe(true);
+    expect(isValidPhone('264 81 234 5678')).toBe(true);
+    expect(isValidPhone('0812345678')).toBe(true);
+
+    expect(normalizePhone('+264 81 234 5678')).toBe('264812345678');
+    expect(normalizePhone('264812345678')).toBe('264812345678');
+    expect(normalizePhone('0812345678')).toBe('264812345678');
+    expect(formatPhoneForSms('+264812345678')).toBe('0812345678');
   });
 
   test('password policy requires mixed complexity', () => {
