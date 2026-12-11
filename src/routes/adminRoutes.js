@@ -3,6 +3,7 @@ const adminController = require('../controllers/adminController');
 const {
   updateApplicationStatusRules,
   updateUserStatusRules,
+  updateUserLoanBlockRules,
   updateIssueRules,
   updateSuggestionRules,
   updateLendingPoolRules,
@@ -28,6 +29,7 @@ router.use(authMiddleware, adminMiddleware);
 
 router.get('/overview', asyncHandler(adminController.getOverview));
 router.get('/activity-stats', asyncHandler(adminController.getActivityStats));
+router.get('/profit-summary', asyncHandler(adminController.getProfitSummary));
 router.get('/applications/export', asyncHandler(adminController.exportApplications));
 router.get('/applications/:id/export', asyncHandler(adminController.exportApplicationById));
 router.get('/applications', asyncHandler(adminController.getApplications));
@@ -67,6 +69,7 @@ router.patch(
 );
 router.get('/applications/:id/payments', asyncHandler(adminController.getApplicationPayments));
 router.patch('/payments/:id/receive', asyncHandler(adminController.markPaymentReceived));
+router.get('/users/export', asyncHandler(adminController.exportUsers));
 router.get('/users', asyncHandler(adminController.getUsers));
 router.get('/users/:id/review', asyncHandler(adminController.getUserReview));
 router.patch(
@@ -74,6 +77,12 @@ router.patch(
   updateUserStatusRules,
   validateRequest,
   asyncHandler(adminController.updateUserStatus)
+);
+router.patch(
+  '/users/:id/loan-block',
+  updateUserLoanBlockRules,
+  validateRequest,
+  asyncHandler(adminController.updateUserLoanBlock)
 );
 router.get('/issues', asyncHandler(adminController.getIssues));
 router.patch(

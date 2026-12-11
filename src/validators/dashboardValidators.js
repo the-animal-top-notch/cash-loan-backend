@@ -1,5 +1,10 @@
 const { body } = require('express-validator');
 const { phoneField } = require('./phoneValidator');
+const {
+  MIN_LOAN_AMOUNT,
+  MAX_LOAN_AMOUNT,
+  getLoanTermMonths,
+} = require('../utils/loanCalculations');
 
 const ISSUE_TYPES = [
   'Login Problem',
@@ -13,11 +18,23 @@ const ISSUE_TYPES = [
 
 const applyRules = [
   body('loanAmount')
-    .isFloat({ min: 500, max: 20000 })
-    .withMessage('Loan amount must be between N$500 and N$20,000'),
+    .isFloat({ min: MIN_LOAN_AMOUNT, max: MAX_LOAN_AMOUNT })
+    .withMessage(`Loan amount must be between N$${MIN_LOAN_AMOUNT} and N$${MAX_LOAN_AMOUNT.toLocaleString('en-NA')}`),
+  body('monthlySalary')
+    .isFloat({ gt: 0 })
+    .withMessage('Monthly salary is required and must be greater than 0'),
   body('repaymentTermMonths')
     .isInt({ min: 1, max: 3 })
-    .withMessage('Repayment term must be 1, 2, or 3 months'),
+    .withMessage('Repayment term must be 1, 2, or 3 months')
+    .custom((value, { req }) => {
+      const expectedTerm = getLoanTermMonths(req.body.loanAmount);
+      if (Number(value) !== expectedTerm) {
+        throw new Error(
+          `Repayment term for N$${Number(req.body.loanAmount).toLocaleString('en-NA')} must be ${expectedTerm} month${expectedTerm === 1 ? '' : 's'}`
+        );
+      }
+      return true;
+    }),
   body('status').optional().isIn(['draft', 'submitted']),
 ];
 
@@ -51,7 +68,6 @@ const updateProfileRules = [
   body('age').isInt({ min: 18, max: 120 }).withMessage('Age must be between 18 and 120'),
   body('region').trim().notEmpty().withMessage('Region is required').isLength({ max: 100 }),
   body('town').trim().notEmpty().withMessage('Town is required').isLength({ max: 100 }),
-  body('email').optional({ nullable: true }).trim().isEmail().withMessage('Enter a valid email'),
 ];
 
 const changePasswordRules = [

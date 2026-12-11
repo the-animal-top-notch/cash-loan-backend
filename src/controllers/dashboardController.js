@@ -26,6 +26,7 @@ async function applyForLoan(req, res) {
 
   const application = await dashboardService.submitApplication(req.user.userId, {
     loanAmount: req.body.loanAmount,
+    monthlySalary: req.body.monthlySalary,
     repaymentTermMonths: req.body.repaymentTermMonths,
     status: req.body.status || 'submitted',
     documents,
@@ -51,6 +52,7 @@ async function updateLoanApplication(req, res) {
 
   const result = await dashboardService.updateApplication(req.user.userId, applicationId, {
     loanAmount: req.body.loanAmount,
+    monthlySalary: req.body.monthlySalary,
     repaymentTermMonths: req.body.repaymentTermMonths,
     documents,
   });

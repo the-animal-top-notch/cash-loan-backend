@@ -87,6 +87,10 @@ function normalizeApplyBody(req, res, next) {
     req.body.loanAmount = Number(req.body.loanAmount);
   }
 
+  if (req.body.monthlySalary !== undefined) {
+    req.body.monthlySalary = Number(req.body.monthlySalary);
+  }
+
   if (req.body.repaymentTermMonths !== undefined) {
     req.body.repaymentTermMonths = Number(req.body.repaymentTermMonths);
   }

@@ -79,14 +79,12 @@ function formatApplication(row) {
   const firstName = row.first_name || '';
   const lastName = row.last_name || '';
   const fullName = `${firstName} ${lastName}`.trim() || row.username || 'Applicant';
-  const email = row.email || `${row.phone}@instantpath.local`;
 
   return {
     id: row.id,
     applicant: {
       id: row.user_id,
       name: fullName,
-      email,
       phone: row.phone || '',
       initials: fullName
         .split(' ')
@@ -348,7 +346,7 @@ async function getUsers({ search = '', page = 1, limit = 20 }) {
 
   const [rows] = await pool.execute(
     `SELECT id, phone, email, first_name, last_name, username, region, town,
-            is_active, is_phone_verified, created_at
+            is_active, is_loan_blocked, loan_block_reason, is_phone_verified, created_at
      FROM users
      WHERE role = 'user'
        AND (first_name LIKE ? OR last_name LIKE ? OR email LIKE ? OR phone LIKE ?)
@@ -366,6 +364,8 @@ async function getUsers({ search = '', page = 1, limit = 20 }) {
       region: row.region,
       town: row.town,
       isActive: Boolean(row.is_active),
+      isLoanBlocked: Boolean(row.is_loan_blocked),
+      loanBlockReason: row.loan_block_reason || '',
       isPhoneVerified: Boolean(row.is_phone_verified),
       createdAt: row.created_at,
     })),
@@ -402,6 +402,39 @@ async function updateUserStatus(userId, isActive) {
     email: rows[0].email,
     phone: rows[0].phone,
     isActive: Boolean(rows[0].is_active),
+  };
+}
+
+async function updateUserLoanBlock(userId, { isLoanBlocked, reason = '' }) {
+  const trimmedReason = isLoanBlocked ? String(reason || '').trim().slice(0, 500) || null : null;
+
+  const [result] = await pool.execute(
+    `UPDATE users
+     SET is_loan_blocked = ?,
+         loan_block_reason = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ? AND role = 'user'`,
+    [isLoanBlocked ? 1 : 0, trimmedReason, userId]
+  );
+
+  if (result.affectedRows === 0) {
+    const error = new Error('User not found');
+    error.status = 404;
+    throw error;
+  }
+
+  const [rows] = await pool.execute(
+    'SELECT id, phone, first_name, last_name, is_active, is_loan_blocked, loan_block_reason FROM users WHERE id = ?',
+    [userId]
+  );
+
+  return {
+    id: rows[0].id,
+    name: `${rows[0].first_name || ''} ${rows[0].last_name || ''}`.trim(),
+    phone: rows[0].phone,
+    isActive: Boolean(rows[0].is_active),
+    isLoanBlocked: Boolean(rows[0].is_loan_blocked),
+    loanBlockReason: rows[0].loan_block_reason || '',
   };
 }
 
@@ -852,13 +885,11 @@ function buildApplicationExportRow(row) {
   const firstName = row.first_name || '';
   const lastName = row.last_name || '';
   const fullName = `${firstName} ${lastName}`.trim() || row.username || 'Applicant';
-  const email = row.email || `${row.phone}@instantpath.local`;
 
   return {
     'Application ID': row.id,
     'User ID': row.user_id,
     'Applicant Name': fullName,
-    Email: email,
     Phone: row.phone || '',
     'Loan Amount': Number(row.loan_amount).toFixed(2),
     'Repayment Term (Months)': row.repayment_term_months,
@@ -957,13 +988,233 @@ async function exportApplications({ search = '', userId, applicationId }) {
   };
 }
 
+async function getLoanProfitSummary({ month } = {}) {
+  const isValidMonth = typeof month === 'string' && /^\d{4}-\d{2}$/.test(month);
+  const selectedMonth =
+    month === 'all'
+      ? 'all'
+      : isValidMonth
+        ? month
+        : new Date().toISOString().slice(0, 7);
+
+  const loanWhere =
+    selectedMonth === 'all'
+      ? "WHERE la.status IN ('approved', 'active', 'closed')"
+      : "WHERE la.status IN ('approved', 'active', 'closed') AND DATE_FORMAT(la.created_at, '%Y-%m') = ?";
+  const loanParams = selectedMonth === 'all' ? [] : [selectedMonth];
+
+  const [loanRows] = await pool.execute(
+    `SELECT la.id, la.user_id, la.loan_amount, la.interest_amount, la.namfisa_fee,
+            la.total_repayable, la.repayment_term_months, la.status, la.created_at,
+            u.first_name, u.last_name, u.username, u.phone, u.region, u.town, u.age
+     FROM loan_applications la
+     INNER JOIN users u ON u.id = la.user_id
+     ${loanWhere}
+     ORDER BY la.created_at DESC`,
+    loanParams
+  );
+
+  const paymentWhere =
+    selectedMonth === 'all'
+      ? "WHERE status = 'paid'"
+      : "WHERE status = 'paid' AND DATE_FORMAT(COALESCE(paid_at, updated_at, created_at), '%Y-%m') = ?";
+  const paymentParams = selectedMonth === 'all' ? [] : [selectedMonth];
+
+  const [paymentRows] = await pool.execute(
+    `SELECT COALESCE(SUM(amount), 0) AS total_collected
+     FROM loan_payments
+     ${paymentWhere}`,
+    paymentParams
+  );
+
+  const statusBuckets = {
+    approved: { status: 'approved', label: 'Approved', count: 0, totalDisbursed: 0, totalInterestProfit: 0, totalNamfisaFees: 0, totalRepayable: 0 },
+    active: { status: 'active', label: 'Active', count: 0, totalDisbursed: 0, totalInterestProfit: 0, totalNamfisaFees: 0, totalRepayable: 0 },
+    closed: { status: 'closed', label: 'Closed', count: 0, totalDisbursed: 0, totalInterestProfit: 0, totalNamfisaFees: 0, totalRepayable: 0 },
+  };
+
+  const regionMap = new Map();
+  const ageGroupOrder = ['18-25', '26-35', '36-45', '46-55', '56+', 'Unknown'];
+  const ageGroupMap = new Map(
+    ageGroupOrder.map((label) => [
+      label,
+      { ageGroup: label, count: 0, totalDisbursed: 0, totalInterestProfit: 0, totalRepayable: 0 },
+    ])
+  );
+
+  const getAgeGroup = (age) => {
+    const num = Number(age);
+    if (!Number.isFinite(num) || num <= 0) return 'Unknown';
+    if (num <= 25) return '18-25';
+    if (num <= 35) return '26-35';
+    if (num <= 45) return '36-45';
+    if (num <= 55) return '46-55';
+    return '56+';
+  };
+
+  let totalDisbursed = 0;
+  let totalInterestProfit = 0;
+  let totalNamfisaFees = 0;
+  let totalRepayable = 0;
+  let realizedProfit = 0;
+  let projectedProfit = 0;
+
+  const loans = loanRows.map((row) => {
+    const loanAmount = Number(row.loan_amount) || 0;
+    const interestAmount = Number(row.interest_amount) || 0;
+    const namfisaFee = Number(row.namfisa_fee) || 0;
+    const repayable = Number(row.total_repayable) || 0;
+    const fullName =
+      `${row.first_name || ''} ${row.last_name || ''}`.trim() || row.username || 'Applicant';
+
+    totalDisbursed += loanAmount;
+    totalInterestProfit += interestAmount;
+    totalNamfisaFees += namfisaFee;
+    totalRepayable += repayable;
+
+    if (row.status === 'closed') {
+      realizedProfit += interestAmount;
+    } else {
+      projectedProfit += interestAmount;
+    }
+
+    if (statusBuckets[row.status]) {
+      statusBuckets[row.status].count += 1;
+      statusBuckets[row.status].totalDisbursed += loanAmount;
+      statusBuckets[row.status].totalInterestProfit += interestAmount;
+      statusBuckets[row.status].totalNamfisaFees += namfisaFee;
+      statusBuckets[row.status].totalRepayable += repayable;
+    }
+
+    const regionKey = (row.region || '').trim() || 'Unknown';
+    if (!regionMap.has(regionKey)) {
+      regionMap.set(regionKey, {
+        region: regionKey,
+        count: 0,
+        totalDisbursed: 0,
+        totalInterestProfit: 0,
+        totalRepayable: 0,
+      });
+    }
+    const regionBucket = regionMap.get(regionKey);
+    regionBucket.count += 1;
+    regionBucket.totalDisbursed += loanAmount;
+    regionBucket.totalInterestProfit += interestAmount;
+    regionBucket.totalRepayable += repayable;
+
+    const ageKey = getAgeGroup(row.age);
+    const ageBucket = ageGroupMap.get(ageKey);
+    ageBucket.count += 1;
+    ageBucket.totalDisbursed += loanAmount;
+    ageBucket.totalInterestProfit += interestAmount;
+    ageBucket.totalRepayable += repayable;
+
+    return {
+      id: row.id,
+      applicantName: fullName,
+      phone: row.phone || '',
+      loanAmount,
+      interestAmount,
+      namfisaFee,
+      totalRepayable: repayable,
+      termMonths: Number(row.repayment_term_months) || 1,
+      status: row.status,
+      displayStatus: getDisplayStatus(row.status),
+      createdAt: row.created_at,
+    };
+  });
+
+  const round2 = (value) => Math.round(Number(value) * 100) / 100;
+  const totalCollected = round2(paymentRows[0]?.total_collected || 0);
+  const profitMarginPercent =
+    totalDisbursed > 0 ? round2((totalInterestProfit / totalDisbursed) * 100) : 0;
+
+  return {
+    selectedMonth,
+    summary: {
+      totalLoans: loans.length,
+      totalDisbursed: round2(totalDisbursed),
+      totalInterestProfit: round2(totalInterestProfit),
+      totalNamfisaFees: round2(totalNamfisaFees),
+      totalRepayable: round2(totalRepayable),
+      totalCollected,
+      realizedProfit: round2(realizedProfit),
+      projectedProfit: round2(projectedProfit),
+      profitMarginPercent,
+    },
+    byStatus: Object.values(statusBuckets).map((bucket) => ({
+      ...bucket,
+      totalDisbursed: round2(bucket.totalDisbursed),
+      totalInterestProfit: round2(bucket.totalInterestProfit),
+      totalNamfisaFees: round2(bucket.totalNamfisaFees),
+      totalRepayable: round2(bucket.totalRepayable),
+    })),
+    byRegion: Array.from(regionMap.values())
+      .map((bucket) => ({
+        ...bucket,
+        totalDisbursed: round2(bucket.totalDisbursed),
+        totalInterestProfit: round2(bucket.totalInterestProfit),
+        totalRepayable: round2(bucket.totalRepayable),
+      }))
+      .sort((a, b) => b.totalInterestProfit - a.totalInterestProfit),
+    byAgeGroup: Array.from(ageGroupMap.values())
+      .filter((bucket) => bucket.count > 0)
+      .map((bucket) => ({
+        ...bucket,
+        totalDisbursed: round2(bucket.totalDisbursed),
+        totalInterestProfit: round2(bucket.totalInterestProfit),
+        totalRepayable: round2(bucket.totalRepayable),
+      })),
+    loans,
+  };
+}
+
+async function exportUsers({ search = '' } = {}) {
+  const searchTerm = `%${search.trim()}%`;
+
+  const [rows] = await pool.execute(
+    `SELECT id, phone, first_name, last_name, username, age, region, town,
+            is_active, is_loan_blocked, loan_block_reason, is_phone_verified, created_at
+     FROM users
+     WHERE role = 'user'
+       AND (first_name LIKE ? OR last_name LIKE ? OR phone LIKE ?)
+     ORDER BY created_at DESC`,
+    [searchTerm, searchTerm, searchTerm]
+  );
+
+  const exportRows = rows.map((row) => ({
+    'User ID': row.id,
+    'Full Name': `${row.first_name || ''} ${row.last_name || ''}`.trim() || row.username || row.phone,
+    Phone: row.phone || '',
+    Age: row.age || '',
+    Region: row.region || '',
+    Town: row.town || '',
+    'Account Status': row.is_active ? 'Active' : 'Inactive',
+    'Loan Access': row.is_loan_blocked ? 'Blocked' : 'Allowed',
+    'Loan Block Reason': row.loan_block_reason || '',
+    'Phone Verified': row.is_phone_verified ? 'Yes' : 'No',
+    'Created At': row.created_at ? new Date(row.created_at).toISOString() : '',
+  }));
+
+  const dateStamp = new Date().toISOString().slice(0, 10);
+
+  return {
+    filename: `instant-path-users-${dateStamp}.xlsx`,
+    buffer: rowsToXlsxBuffer(exportRows),
+    total: exportRows.length,
+  };
+}
+
 module.exports = {
   getOverviewStats,
+  getLoanProfitSummary,
   getApplications,
   exportApplications,
   updateApplicationStatus,
   getUsers,
+  exportUsers,
   updateUserStatus,
+  updateUserLoanBlock,
   getUserReview,
   updateAdminPhone,
   getIssues,

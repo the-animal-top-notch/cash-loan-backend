@@ -15,6 +15,16 @@ async function getOverview(req, res) {
   });
 }
 
+async function getProfitSummary(req, res) {
+  const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+  const data = await adminService.getLoanProfitSummary({ month });
+
+  res.json({
+    success: true,
+    data,
+  });
+}
+
 async function getApplications(req, res) {
   const page = parseInt(req.query.page, 10) || 1;
   const limit = parseInt(req.query.limit, 10) || 20;
@@ -86,12 +96,39 @@ async function getUsers(req, res) {
   });
 }
 
+async function exportUsers(req, res) {
+  const search = req.query.search || '';
+  const data = await adminService.exportUsers({ search });
+
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="${data.filename}"`);
+  res.send(data.buffer);
+}
+
 async function updateUserStatus(req, res) {
   const user = await adminService.updateUserStatus(req.params.id, req.body.isActive);
 
   res.json({
     success: true,
     message: 'User status updated',
+    data: user,
+  });
+}
+
+async function updateUserLoanBlock(req, res) {
+  const user = await adminService.updateUserLoanBlock(req.params.id, {
+    isLoanBlocked: req.body.isLoanBlocked,
+    reason: req.body.reason,
+  });
+
+  res.json({
+    success: true,
+    message: user.isLoanBlocked
+      ? 'User blocked from applying for loans'
+      : 'User unblocked from applying for loans',
     data: user,
   });
 }
@@ -290,12 +327,15 @@ async function markPaymentReceived(req, res) {
 
 module.exports = {
   getOverview,
+  getProfitSummary,
   getApplications,
   exportApplications,
   exportApplicationById,
   updateApplicationStatus,
   getUsers,
+  exportUsers,
   updateUserStatus,
+  updateUserLoanBlock,
   getUserReview,
   getLendingPool,
   updateLendingPool,

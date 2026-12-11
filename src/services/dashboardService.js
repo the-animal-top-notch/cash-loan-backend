@@ -2,10 +2,13 @@ const pool = require('../config/db');
 const {
   MIN_LOAN_AMOUNT,
   LIMIT_THIRD_PLUS,
+  MAX_SALARY_LOAN_RATIO,
+  getLoanTermMonths,
   getPreApprovedLimit,
   getApplicantTier,
   getInterestRateForApplicant,
   calculateLoanSummary,
+  roundMoney,
 } = require('../utils/loanCalculations');
 const {
   normalizeDocumentsInput,
@@ -144,11 +147,37 @@ async function getUserIsActive(userId) {
   return Boolean(rows[0].is_active);
 }
 
+async function getUserLoanBlockStatus(userId) {
+  const [rows] = await pool.execute(
+    'SELECT is_loan_blocked, loan_block_reason FROM users WHERE id = ? LIMIT 1',
+    [userId]
+  );
+
+  return {
+    isLoanBlocked: Boolean(rows[0]?.is_loan_blocked),
+    loanBlockReason: rows[0]?.loan_block_reason || '',
+  };
+}
+
+function getLoanBlockedMessage(reason) {
+  return reason
+    ? `You are blocked from applying for loans: ${reason}`
+    : 'You are currently blocked from applying for loans. Please contact support.';
+}
+
 async function assertUserCanApply(userId) {
   const isAccountActive = await getUserIsActive(userId);
 
   if (!isAccountActive) {
     const error = new Error(getAccountDeactivatedMessage());
+    error.status = 403;
+    throw error;
+  }
+
+  const { isLoanBlocked, loanBlockReason } = await getUserLoanBlockStatus(userId);
+
+  if (isLoanBlocked) {
+    const error = new Error(getLoanBlockedMessage(loanBlockReason));
     error.status = 403;
     throw error;
   }
@@ -208,17 +237,12 @@ async function buildLoanPricing(userId, excludeApplicationId = null) {
 function buildLimitMeta(priorApplicationCount) {
   const preApprovedLimit = getPreApprovedLimit(priorApplicationCount);
   const applicantTier = getApplicantTier(priorApplicationCount);
-  const tierNotes = {
-    1: 'First-time applicant limit',
-    2: 'Second-time applicant limit',
-    3: 'Returning applicant limit',
-  };
 
   return {
     preApprovedLimit,
     applicantTier,
     priorApplicationCount,
-    limitNote: tierNotes[applicantTier],
+    limitNote: 'Up to 80% of monthly salary (1–3 month terms)',
   };
 }
 
@@ -295,6 +319,7 @@ async function getPaymentsByApplicationIds(applicationIds) {
 
 async function getDashboardSummary(userId) {
   const isAccountActive = await getUserIsActive(userId);
+  const { isLoanBlocked, loanBlockReason } = await getUserLoanBlockStatus(userId);
 
   const [applications] = await pool.execute(
     `SELECT *
@@ -398,20 +423,24 @@ async function getDashboardSummary(userId) {
         ? 'Submitted (pending review)'
         : 'No Active Loan',
     isAccountActive,
+    isLoanBlocked,
     canApplyForLoan:
       isAccountActive
+      && !isLoanBlocked
       && !blockingApplication
       && lendingPool.canAcceptApplications,
     activeLoanStatus: blockingActiveLoan?.status || pendingApplication?.status || null,
     applyBlockMessage: !isAccountActive
       ? getAccountDeactivatedMessage()
-      : pendingApplication
-        ? getPendingApplicationBlockMessage()
-        : !lendingPool.canAcceptApplications
-          ? getPoolExhaustedMessage()
-          : blockingActiveLoan
-            ? getActiveLoanBlockMessage()
-            : null,
+      : isLoanBlocked
+        ? getLoanBlockedMessage(loanBlockReason)
+        : pendingApplication
+          ? getPendingApplicationBlockMessage()
+          : !lendingPool.canAcceptApplications
+            ? getPoolExhaustedMessage()
+            : blockingActiveLoan
+              ? getActiveLoanBlockMessage()
+              : null,
     creditUsedPercent,
     lastApprovalMinutes,
     nextPaymentDate: nextPaymentDate ? nextPaymentDate.toISOString() : null,
@@ -525,9 +554,25 @@ function formatApplication(row, paymentRows = []) {
   };
 }
 
-async function assertLoanAmountAllowed(loanAmount, preApprovedLimit) {
+async function assertLoanAmountAllowed(loanAmount, preApprovedLimit, monthlySalary) {
   if (Number(loanAmount) < MIN_LOAN_AMOUNT) {
     const error = new Error(`Loan amount must be at least N$${MIN_LOAN_AMOUNT}`);
+    error.status = 400;
+    throw error;
+  }
+
+  const salary = Number(monthlySalary);
+  if (!Number.isFinite(salary) || salary <= 0) {
+    const error = new Error('Monthly salary is required and must be greater than 0');
+    error.status = 400;
+    throw error;
+  }
+
+  const maxFromSalary = roundMoney(salary * MAX_SALARY_LOAN_RATIO);
+  if (Number(loanAmount) > maxFromSalary) {
+    const error = new Error(
+      `Application declined: you can only borrow up to 80% of your salary (N$${maxFromSalary.toLocaleString('en-NA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`
+    );
     error.status = 400;
     throw error;
   }
@@ -560,10 +605,11 @@ async function assertLoanAmountAllowed(loanAmount, preApprovedLimit) {
 async function submitApplication(userId, payload) {
   const {
     loanAmount,
-    repaymentTermMonths,
+    monthlySalary,
     status = 'submitted',
     documents,
   } = payload;
+  const repaymentTermMonths = getLoanTermMonths(loanAmount);
 
   const normalizedDocuments = normalizeDocumentsInput(documents);
 
@@ -574,7 +620,7 @@ async function submitApplication(userId, payload) {
   await assertUserCanApply(userId);
 
   const pricing = await buildLoanPricing(userId);
-  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit);
+  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit, monthlySalary);
 
   const summary = calculateLoanSummary(loanAmount, repaymentTermMonths, {
     interestRate: pricing.interestRate,
@@ -636,9 +682,10 @@ async function updateApplication(userId, applicationId, payload) {
   const existing = await getOwnedPendingApplication(userId, applicationId);
   const {
     loanAmount,
-    repaymentTermMonths,
+    monthlySalary,
     documents,
   } = payload;
+  const repaymentTermMonths = getLoanTermMonths(loanAmount);
 
   const existingDocuments = parseStoredDocuments(existing.application_documents);
   const uploadedDocuments = normalizeDocumentsInput(documents) || {};
@@ -664,7 +711,7 @@ async function updateApplication(userId, applicationId, payload) {
   }
 
   const pricing = await buildLoanPricing(userId, applicationId);
-  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit);
+  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit, monthlySalary);
 
   const summary = calculateLoanSummary(loanAmount, repaymentTermMonths, {
     interestRate: pricing.interestRate,

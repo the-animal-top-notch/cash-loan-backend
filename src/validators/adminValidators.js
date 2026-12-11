@@ -34,6 +34,15 @@ const updateUserStatusRules = [
   body('isActive').isBoolean().withMessage('isActive must be true or false'),
 ];
 
+const updateUserLoanBlockRules = [
+  body('isLoanBlocked').isBoolean().withMessage('isLoanBlocked must be true or false'),
+  body('reason')
+    .optional({ nullable: true })
+    .trim()
+    .isLength({ max: 500 })
+    .withMessage('Reason must be 500 characters or less'),
+];
+
 const createAdminRules = [
   body('email')
     .trim()
@@ -116,6 +125,7 @@ const updateLoanFeeRules = [
 module.exports = {
   updateApplicationStatusRules,
   updateUserStatusRules,
+  updateUserLoanBlockRules,
   createAdminRules,
   updateAdminRules,
   changePasswordRules,

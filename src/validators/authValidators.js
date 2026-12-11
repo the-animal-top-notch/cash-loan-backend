@@ -46,7 +46,6 @@ const registerRules = [
   body('age').optional().isInt({ min: 18, max: 120 }).withMessage('Age must be between 18 and 120'),
   body('region').optional().trim().isLength({ max: 100 }),
   body('town').optional().trim().isLength({ max: 100 }),
-  body('email').optional().trim().isEmail().withMessage('Enter a valid email'),
 ];
 
 const loginRules = [phoneValidator, body('password').notEmpty().withMessage('Password is required')];
