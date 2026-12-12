@@ -1,15 +1,17 @@
 const pool = require('../config/db');
 const {
   MIN_LOAN_AMOUNT,
-  LIMIT_THIRD_PLUS,
-  MAX_SALARY_LOAN_RATIO,
   getLoanTermMonths,
   getPreApprovedLimit,
   getApplicantTier,
   getInterestRateForApplicant,
+  getSalaryLoanRatio,
+  getSalaryLoanPercent,
+  getTierLabel,
   calculateLoanSummary,
   roundMoney,
 } = require('../utils/loanCalculations');
+const { getPaidRepaymentCount } = require('../utils/loanPayments');
 const {
   normalizeDocumentsInput,
   validateSubmittedDocuments,
@@ -25,7 +27,6 @@ const {
   getLendingPoolSummary,
   getEffectiveMaxLoanAmount,
   getPoolExhaustedMessage,
-  assertLoanAmountWithinPool,
 } = require('./lendingPoolService');
 const { getNamfisaFeeRate } = require('./loanFeeSettingsService');
 const {
@@ -220,13 +221,15 @@ async function getPriorApplicationCount(userId, excludeApplicationId = null) {
 
 async function buildLoanPricing(userId, excludeApplicationId = null) {
   const priorApplicationCount = await getPriorApplicationCount(userId, excludeApplicationId);
-  const limitMeta = buildLimitMeta(priorApplicationCount);
-  const interestRate = getInterestRateForApplicant(priorApplicationCount);
+  const paidRepaymentCount = await getPaidRepaymentCount(userId);
+  const limitMeta = buildLimitMeta(paidRepaymentCount);
+  const interestRate = getInterestRateForApplicant();
   const namfisaFeeRate = await getNamfisaFeeRate();
 
   return {
     ...limitMeta,
     priorApplicationCount,
+    paidRepaymentCount,
     interestRate,
     interestPercent: Math.round(interestRate * 100),
     namfisaFeeRate,
@@ -234,15 +237,24 @@ async function buildLoanPricing(userId, excludeApplicationId = null) {
   };
 }
 
-function buildLimitMeta(priorApplicationCount) {
-  const preApprovedLimit = getPreApprovedLimit(priorApplicationCount);
-  const applicantTier = getApplicantTier(priorApplicationCount);
+function buildLimitMeta(paidRepaymentCount) {
+  const preApprovedLimit = getPreApprovedLimit(paidRepaymentCount);
+  const applicantTier = getApplicantTier(paidRepaymentCount);
+  const salaryLoanPercent = getSalaryLoanPercent(applicantTier);
+  const tierNotes = {
+    1: 'Tier 1: up to N$9,999 (fewer than 5 repayments)',
+    2: 'Tier 2: up to N$19,999 (5–10 repayments)',
+    3: 'Tier 3: up to N$100,000 (more than 10 repayments)',
+  };
 
   return {
     preApprovedLimit,
     applicantTier,
-    priorApplicationCount,
-    limitNote: 'Up to 80% of monthly salary (1–3 month terms)',
+    applicantTierLabel: getTierLabel(applicantTier),
+    paidRepaymentCount: Number(paidRepaymentCount) || 0,
+    salaryLoanRatio: getSalaryLoanRatio(applicantTier),
+    salaryLoanPercent,
+    limitNote: `${tierNotes[applicantTier]}. Up to ${salaryLoanPercent}% of monthly salary.`,
   };
 }
 
@@ -373,8 +385,16 @@ async function getDashboardSummary(userId) {
   const priorApplicationCount = applications.filter(
     (app) => PRIOR_LOAN_STATUSES.includes(app.status) && app.id !== pendingId
   ).length;
-  const { preApprovedLimit, applicantTier, limitNote } = buildLimitMeta(priorApplicationCount);
-  const interestRate = getInterestRateForApplicant(priorApplicationCount);
+  const paidRepaymentCount = await getPaidRepaymentCount(userId);
+  const {
+    preApprovedLimit,
+    applicantTier,
+    applicantTierLabel,
+    salaryLoanRatio,
+    salaryLoanPercent,
+    limitNote,
+  } = buildLimitMeta(paidRepaymentCount);
+  const interestRate = getInterestRateForApplicant();
   const namfisaFeeRate = await getNamfisaFeeRate();
   const lendingPool = await getLendingPoolSummary();
   const effectiveMaxLoanAmount = getEffectiveMaxLoanAmount(
@@ -406,6 +426,11 @@ async function getDashboardSummary(userId) {
     lendingPoolRemaining: lendingPool.remainingAmount,
     lendingPoolRemainingFormatted: lendingPool.remainingAmountFormatted,
     applicantTier,
+    applicantTierLabel,
+    paidRepaymentCount,
+    priorApplicationCount,
+    salaryLoanRatio,
+    salaryLoanPercent,
     limitNote,
     interestRate,
     interestPercent: Math.round(interestRate * 100),
@@ -554,7 +579,7 @@ function formatApplication(row, paymentRows = []) {
   };
 }
 
-async function assertLoanAmountAllowed(loanAmount, preApprovedLimit, monthlySalary) {
+async function assertLoanAmountAllowed(loanAmount, preApprovedLimit, monthlySalary, applicantTier = 1) {
   if (Number(loanAmount) < MIN_LOAN_AMOUNT) {
     const error = new Error(`Loan amount must be at least N$${MIN_LOAN_AMOUNT}`);
     error.status = 400;
@@ -568,38 +593,40 @@ async function assertLoanAmountAllowed(loanAmount, preApprovedLimit, monthlySala
     throw error;
   }
 
-  const maxFromSalary = roundMoney(salary * MAX_SALARY_LOAN_RATIO);
-  if (Number(loanAmount) > maxFromSalary) {
-    const error = new Error(
-      `Application declined: you can only borrow up to 80% of your salary (N$${maxFromSalary.toLocaleString('en-NA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`
-    );
-    error.status = 400;
+  const lendingPool = await getLendingPoolSummary();
+
+  if (lendingPool.remainingAmount < MIN_LOAN_AMOUNT) {
+    const error = new Error(getPoolExhaustedMessage());
+    error.status = 409;
     throw error;
   }
 
-  if (Number(loanAmount) > preApprovedLimit) {
-    const error = new Error(
-      `Loan amount exceeds your pre-approved limit of N$${preApprovedLimit.toLocaleString('en-NA')}`
-    );
-    error.status = 400;
-    throw error;
-  }
-
-  const lendingPool = await assertLoanAmountWithinPool(loanAmount);
-  const effectiveMaxLoanAmount = getEffectiveMaxLoanAmount(
+  const salaryLoanRatio = getSalaryLoanRatio(applicantTier);
+  const salaryLoanPercent = getSalaryLoanPercent(applicantTier);
+  const maxFromSalary = roundMoney(salary * salaryLoanRatio);
+  const tierOrPoolMax = getEffectiveMaxLoanAmount(
     preApprovedLimit,
     lendingPool.remainingAmount
   );
+  const effectiveMaxLoanAmount = Math.min(tierOrPoolMax, maxFromSalary);
 
   if (Number(loanAmount) > effectiveMaxLoanAmount) {
+    let reason = 'your current tier limit';
+
+    if (maxFromSalary <= preApprovedLimit && maxFromSalary <= lendingPool.remainingAmount) {
+      reason = `${salaryLoanPercent}% of your salary`;
+    } else if (lendingPool.remainingAmount < preApprovedLimit && lendingPool.remainingAmount <= maxFromSalary) {
+      reason = 'the available lending pool';
+    }
+
     const error = new Error(
-      `Loan amount exceeds the available lending pool. You can apply for up to N$${effectiveMaxLoanAmount.toLocaleString('en-NA')}.`
+      `Application declined: you can borrow up to N$${effectiveMaxLoanAmount.toLocaleString('en-NA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (limited by ${reason}).`
     );
     error.status = 400;
     throw error;
   }
 
-  return { lendingPool, effectiveMaxLoanAmount };
+  return { lendingPool, effectiveMaxLoanAmount, maxFromSalary, tierOrPoolMax, salaryLoanPercent };
 }
 
 async function submitApplication(userId, payload) {
@@ -620,7 +647,12 @@ async function submitApplication(userId, payload) {
   await assertUserCanApply(userId);
 
   const pricing = await buildLoanPricing(userId);
-  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit, monthlySalary);
+  await assertLoanAmountAllowed(
+    loanAmount,
+    pricing.preApprovedLimit,
+    monthlySalary,
+    pricing.applicantTier
+  );
 
   const summary = calculateLoanSummary(loanAmount, repaymentTermMonths, {
     interestRate: pricing.interestRate,
@@ -711,7 +743,12 @@ async function updateApplication(userId, applicationId, payload) {
   }
 
   const pricing = await buildLoanPricing(userId, applicationId);
-  await assertLoanAmountAllowed(loanAmount, pricing.preApprovedLimit, monthlySalary);
+  await assertLoanAmountAllowed(
+    loanAmount,
+    pricing.preApprovedLimit,
+    monthlySalary,
+    pricing.applicantTier
+  );
 
   const summary = calculateLoanSummary(loanAmount, repaymentTermMonths, {
     interestRate: pricing.interestRate,

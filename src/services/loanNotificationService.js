@@ -59,7 +59,23 @@ async function sendPaymentReceivedSms({ phone, amount, installmentNumber, totalI
   }
 }
 
+async function sendTierUnlockSms({ phone, message }) {
+  const destination = formatPhoneForSms(phone);
+
+  if (!destination || !message) {
+    console.warn('Tier unlock SMS skipped: phone or message missing');
+    return;
+  }
+
+  try {
+    await callExternalApi(destination, message);
+  } catch (error) {
+    console.error('Failed to send tier unlock SMS:', error.message);
+  }
+}
+
 module.exports = {
   sendLoanDecisionSms,
   sendPaymentReceivedSms,
+  sendTierUnlockSms,
 };

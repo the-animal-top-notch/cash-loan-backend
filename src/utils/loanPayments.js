@@ -1,6 +1,13 @@
 const pool = require('../config/db');
-const { sendPaymentReceivedSms } = require('../services/loanNotificationService');
+const {
+  sendPaymentReceivedSms,
+  sendTierUnlockSms,
+} = require('../services/loanNotificationService');
 const { parseDeductionDates } = require('./deductionDates');
+const {
+  getApplicantTier,
+  getTierUnlockMessage,
+} = require('./loanCalculations');
 
 function formatCurrency(value) {
   return Number(value || 0).toLocaleString('en-NA', {
@@ -251,6 +258,17 @@ async function getLoanPayments(loanApplicationId) {
   };
 }
 
+async function getPaidRepaymentCount(userId) {
+  const [rows] = await pool.execute(
+    `SELECT COUNT(*) AS total
+     FROM loan_payments
+     WHERE user_id = ? AND status = 'paid'`,
+    [userId]
+  );
+
+  return Number(rows[0]?.total) || 0;
+}
+
 async function markPaymentReceived(paymentId) {
   const [rows] = await pool.execute(
     `SELECT lp.*,
@@ -287,6 +305,8 @@ async function markPaymentReceived(paymentId) {
     error.status = 400;
     throw error;
   }
+
+  const previousPaidCount = await getPaidRepaymentCount(payment.user_id);
 
   await pool.execute(
     `UPDATE loan_payments
@@ -327,6 +347,19 @@ async function markPaymentReceived(paymentId) {
     totalInstallments: Number(payment.repayment_term_months) || 1,
   });
 
+  const nextPaidCount = previousPaidCount + 1;
+  const previousTier = getApplicantTier(previousPaidCount);
+  const nextTier = getApplicantTier(nextPaidCount);
+  let unlockedTier = null;
+
+  if (nextTier > previousTier && nextTier >= 2) {
+    unlockedTier = nextTier;
+    await sendTierUnlockSms({
+      phone: payment.phone,
+      message: getTierUnlockMessage(nextTier),
+    });
+  }
+
   const [updatedRows] = await pool.execute(
     'SELECT * FROM loan_payments WHERE id = ? LIMIT 1',
     [paymentId]
@@ -335,9 +368,12 @@ async function markPaymentReceived(paymentId) {
   return {
     payment: formatPaymentRow(updatedRows[0]),
     loanClosed,
+    unlockedTier,
     message: loanClosed
       ? 'Payment marked as collected. All installments paid — loan marked as completed.'
-      : 'Payment marked as collected. Acknowledgement SMS sent to the user.',
+      : unlockedTier
+        ? `Payment marked as collected. Tier ${unlockedTier} unlock SMS sent to the user.`
+        : 'Payment marked as collected. Acknowledgement SMS sent to the user.',
   };
 }
 
@@ -386,6 +422,7 @@ module.exports = {
   markLoanPaymentsClosed,
   getDeactivationAssessment,
   getUserPaymentStats,
+  getPaidRepaymentCount,
   getLoanPayments,
   markPaymentReceived,
 };
