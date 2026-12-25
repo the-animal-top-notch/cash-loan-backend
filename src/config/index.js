@@ -47,6 +47,7 @@ module.exports = {
     corsOrigins: parseCsv(process.env.CORS_ORIGIN, [
       'http://localhost:3000',
       'http://127.0.0.1:3000',
+      'https://instantpathloans.com',
     ]),
     rateLimit: {
       // Default: 100 requests per minute for general API traffic
