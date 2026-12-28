@@ -83,6 +83,22 @@ async function updateApplicationStatus(req, res) {
   });
 }
 
+async function attachProofOfPayment(req, res) {
+  const uploadedProof = getUploadedProofOfPaymentPath(req.file);
+  const { application, isReplacement } = await adminService.attachProofOfPayment(
+    req.params.id,
+    uploadedProof.path
+  );
+
+  res.json({
+    success: true,
+    message: isReplacement
+      ? 'Proof of payment replaced'
+      : 'Proof of payment saved and SMS sent to the applicant',
+    data: application,
+  });
+}
+
 async function getUsers(req, res) {
   const page = parseInt(req.query.page, 10) || 1;
   const limit = parseInt(req.query.limit, 10) || 20;
@@ -332,6 +348,7 @@ module.exports = {
   exportApplications,
   exportApplicationById,
   updateApplicationStatus,
+  attachProofOfPayment,
   getUsers,
   exportUsers,
   updateUserStatus,

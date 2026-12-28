@@ -2,7 +2,9 @@ const pool = require('../config/db');
 const { normalizePhone, sanitizePagination } = require('../utils/helpers');
 const { formatDocumentsForReview, parseStoredDocuments } = require('../utils/loanDocuments');
 const { rowsToXlsxBuffer } = require('../utils/xlsxExport');
-const { sendLoanDecisionSms } = require('./loanNotificationService');
+const { sendLoanDecisionSms, sendLoanPaidOutSms } = require('./loanNotificationService');
+const { deleteProofOfPaymentFile } = require('../utils/proofOfPayment');
+const { getPayoutMethodLabel } = require('../utils/payoutMethods');
 const {
   generatePaymentSchedule,
   markLoanPaymentsClosed,
@@ -44,8 +46,12 @@ function getDisplayStatus(status) {
     return 'Pending Review';
   }
 
-  if (status === 'approved' || status === 'active') {
+  if (status === 'approved') {
     return 'Approved';
+  }
+
+  if (status === 'active') {
+    return 'Active';
   }
 
   if (status === 'closed') {
@@ -102,6 +108,7 @@ function formatApplication(row) {
     totalRepayableFormatted: `N$ ${formatCurrency(row.total_repayable)}`,
     monthlyPaymentFormatted: `N$ ${formatCurrency(row.monthly_payment)}`,
     purpose: getLoanPurpose(row),
+    payoutMethodLabel: getPayoutMethodLabel(row.payout_method),
     submissionDate: row.created_at,
     status: row.status,
     displayStatus: getDisplayStatus(row.status),
@@ -250,18 +257,13 @@ async function updateApplicationStatus(
   let storedProofOfPaymentPath = existingApplication.proof_of_payment_path || null;
 
   if (status === 'approved') {
-    if (!proofOfPaymentPath) {
-      const error = new Error('Proof of payment image is required to approve this application');
-      error.status = 400;
-      throw error;
-    }
-
     const validatedDates = validateDeductionDates(
       deductionDates,
       Number(existingApplication.repayment_term_months)
     );
     storedDeductionDates = JSON.stringify(validatedDates);
-    storedProofOfPaymentPath = proofOfPaymentPath;
+    // Proof of payment is optional here; it can be attached at any time after approval.
+    storedProofOfPaymentPath = proofOfPaymentPath || storedProofOfPaymentPath;
   } else if (status === 'rejected') {
     storedDeductionDates = null;
   }
@@ -330,6 +332,68 @@ async function updateApplicationStatus(
   }
 
   return formatApplication(rows[0]);
+}
+
+async function attachProofOfPayment(applicationId, proofOfPaymentPath) {
+  let previousPath;
+
+  try {
+    const [existingRows] = await pool.execute(
+      'SELECT status, proof_of_payment_path FROM loan_applications WHERE id = ?',
+      [applicationId]
+    );
+
+    if (existingRows.length === 0) {
+      const error = new Error('Application not found');
+      error.status = 404;
+      throw error;
+    }
+
+    if (!['approved', 'active', 'closed'].includes(existingRows[0].status)) {
+      const error = new Error('Approve the application before attaching proof of payment');
+      error.status = 409;
+      throw error;
+    }
+
+    previousPath = existingRows[0].proof_of_payment_path || null;
+
+    // Proof of payment means the loan was paid out, so an approved loan becomes active.
+    // updated_at records when the status last changed. It must be set before status,
+    // because MySQL applies these assignments from left to right.
+    await pool.execute(
+      `UPDATE loan_applications
+       SET proof_of_payment_path = ?,
+           updated_at = CASE WHEN status = 'approved' THEN CURRENT_TIMESTAMP ELSE updated_at END,
+           status = CASE WHEN status = 'approved' THEN 'active' ELSE status END
+       WHERE id = ?`,
+      [proofOfPaymentPath, applicationId]
+    );
+  } catch (error) {
+    deleteProofOfPaymentFile(proofOfPaymentPath);
+    throw error;
+  }
+
+  if (previousPath && previousPath !== proofOfPaymentPath) {
+    deleteProofOfPaymentFile(previousPath);
+  }
+
+  const [rows] = await pool.execute(
+    `SELECT la.*, u.first_name, u.last_name, u.email, u.username, u.phone
+     FROM loan_applications la
+     INNER JOIN users u ON u.id = la.user_id
+     WHERE la.id = ?`,
+    [applicationId]
+  );
+
+  // Correcting an existing proof should not tell the applicant they were paid again.
+  if (!previousPath) {
+    await sendLoanPaidOutSms(rows[0]);
+  }
+
+  return {
+    application: formatApplication(rows[0]),
+    isReplacement: Boolean(previousPath),
+  };
 }
 
 async function getUsers({ search = '', page = 1, limit = 20 }) {
@@ -898,6 +962,7 @@ function buildApplicationExportRow(row) {
     'Total Repayable': Number(row.total_repayable).toFixed(2),
     'Monthly Payment': Number(row.monthly_payment).toFixed(2),
     Purpose: getLoanPurpose(row),
+    'Payout Method': getPayoutMethodLabel(row.payout_method),
     Emergency: row.is_emergency ? 'Yes' : 'No',
     'Emergency Note': row.emergency_note || '',
     Status: row.status,
@@ -1211,6 +1276,7 @@ module.exports = {
   getApplications,
   exportApplications,
   updateApplicationStatus,
+  attachProofOfPayment,
   getUsers,
   exportUsers,
   updateUserStatus,

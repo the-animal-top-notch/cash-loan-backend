@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS loan_applications (
   is_emergency TINYINT(1) NOT NULL DEFAULT 0,
   emergency_note TEXT NULL,
   loan_purpose VARCHAR(100) NULL,
+  payout_method ENUM('account_transfer', 'eft') NULL,
   application_documents LONGTEXT NULL,
   decision_reason TEXT NULL,
   deduction_dates JSON NULL,

@@ -8,6 +8,26 @@ function formatLoanAmount(value) {
   });
 }
 
+async function sendLoanPaidOutSms(applicationRow) {
+  const phone = formatPhoneForSms(applicationRow.phone);
+
+  if (!phone) {
+    console.warn('Loan payout SMS skipped: applicant phone missing');
+    return;
+  }
+
+  try {
+    await callExternalApi(
+      phone,
+      `Instant Path: Payment of your loan of N$ ${formatLoanAmount(
+        applicationRow.loan_amount
+      )} has been completed to your account/EFT. Log in to your dashboard for details.`
+    );
+  } catch (error) {
+    console.error('Failed to send loan payout SMS:', error.message);
+  }
+}
+
 async function sendLoanDecisionSms(applicationRow, status, reason = '') {
   const phone = formatPhoneForSms(applicationRow.phone);
 
@@ -19,9 +39,13 @@ async function sendLoanDecisionSms(applicationRow, status, reason = '') {
   let message;
 
   if (status === 'approved') {
+    const payoutText = applicationRow.proof_of_payment_path
+      ? 'has been approved and payment has been completed to your account/EFT. Log in to your dashboard for details.'
+      : 'has been approved. We will SMS you once payment has been made to your account/EFT.';
+
     message = `Instant Path: Your loan of N$ ${formatLoanAmount(
       applicationRow.loan_amount
-    )} has been approved and payment has been completed to your account/EFT. Log in to your dashboard for details.`;
+    )} ${payoutText}`;
   } else if (status === 'rejected') {
     message = `Instant Path: Your loan application was rejected. Reason: ${reason.trim()}. Log in to your dashboard for details.`;
   } else {
@@ -76,6 +100,7 @@ async function sendTierUnlockSms({ phone, message }) {
 
 module.exports = {
   sendLoanDecisionSms,
+  sendLoanPaidOutSms,
   sendPaymentReceivedSms,
   sendTierUnlockSms,
 };

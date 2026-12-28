@@ -13,6 +13,11 @@ const {
 } = require('../utils/loanCalculations');
 const { getPaidRepaymentCount } = require('../utils/loanPayments');
 const {
+  getPortfolioPosition,
+  getCreditUsedPercent,
+  buildFinancialInsights,
+} = require('../utils/financialInsights');
+const {
   normalizeDocumentsInput,
   validateSubmittedDocuments,
   parseStoredDocuments,
@@ -310,7 +315,7 @@ async function getPaymentsByApplicationIds(applicationIds) {
 
   const placeholders = applicationIds.map(() => '?').join(', ');
   const [paymentRows] = await pool.execute(
-    `SELECT loan_application_id, installment_number, due_date, status, paid_at
+    `SELECT loan_application_id, installment_number, due_date, amount, status, paid_at, created_at
      FROM loan_payments
      WHERE loan_application_id IN (${placeholders})
      ORDER BY installment_number ASC`,
@@ -372,14 +377,9 @@ async function getDashboardSummary(userId) {
     ACTIVE_LOAN_STATUSES.includes(app.status)
   );
 
-  const activeLoanBalance = activeLoan
-    ? Number(activeLoan.total_repayable)
-    : 0;
+  const loanPosition = getPortfolioPosition(approvedApps, paymentsByApplication);
+  const activeLoanBalance = loanPosition.outstanding;
   const nextPayment = activeLoan ? Number(activeLoan.monthly_payment) : 0;
-
-  const closedTotal = applications
-    .filter((app) => app.status === 'closed')
-    .reduce((sum, app) => sum + Number(app.total_repayable), 0);
 
   const pendingId = pendingApplication?.id || null;
   const priorApplicationCount = applications.filter(
@@ -403,9 +403,7 @@ async function getDashboardSummary(userId) {
   );
   const isPoolLimited = effectiveMaxLoanAmount < preApprovedLimit;
 
-  const creditUsedPercent = preApprovedLimit
-    ? Math.min(100, Math.round((activeLoanBalance / preApprovedLimit) * 100))
-    : 0;
+  const creditUsedPercent = getCreditUsedPercent(loanPosition.principal, preApprovedLimit);
 
   const lastApproved = approvedApps[0];
   const lastApprovalMinutes = lastApproved
@@ -439,7 +437,7 @@ async function getDashboardSummary(userId) {
     canEditPendingApplication: Boolean(pendingApplication),
     activeLoanBalance,
     nextPayment,
-    totalRepaid: closedTotal,
+    totalRepaid: loanPosition.repaid,
     applicationsThisYear,
     approvalRate,
     currentStatus: activeLoan
@@ -495,7 +493,7 @@ async function getDashboardSummary(userId) {
       },
       {
         label: 'Total Repaid',
-        value: formatCurrency(closedTotal),
+        value: formatCurrency(loanPosition.repaid),
         note: 'Lifetime repayments',
       },
       {
@@ -514,45 +512,23 @@ async function getDashboardSummary(userId) {
 }
 
 async function getFinancialInsights(userId) {
-  const [rows] = await pool.execute(
-    `SELECT loan_amount, total_repayable, status, created_at
+  const placeholders = PRIOR_LOAN_STATUSES.map(() => '?').join(', ');
+  const [loans] = await pool.execute(
+    `SELECT id, status, loan_amount, interest_amount, namfisa_fee, total_repayable,
+            created_at, updated_at
      FROM loan_applications
-     WHERE user_id = ?
+     WHERE user_id = ? AND status IN (${placeholders})
      ORDER BY created_at ASC`,
-    [userId]
+    [userId, ...PRIOR_LOAN_STATUSES]
   );
+  const paymentsByLoan = await getPaymentsByApplicationIds(loans.map((loan) => loan.id));
+  const paidRepaymentCount = await getPaidRepaymentCount(userId);
 
-  const totalBorrowed = rows.reduce((sum, row) => sum + Number(row.loan_amount), 0);
-  const totalRepayable = rows.reduce((sum, row) => sum + Number(row.total_repayable), 0);
-  const totalInterestAndFees = totalRepayable - totalBorrowed;
-  const approvedOrActiveCount = rows.filter((row) =>
-    PRIOR_LOAN_STATUSES.includes(row.status)
-  ).length;
-  const applicationCount = rows.length;
-  const approvalRate = applicationCount
-    ? Math.round((approvedOrActiveCount / applicationCount) * 100)
-    : 0;
-  const limitMeta = buildLimitMeta(approvedOrActiveCount);
-
-  return {
-    ...limitMeta,
-    totals: {
-      borrowed: Number(totalBorrowed.toFixed(2)),
-      repayable: Number(totalRepayable.toFixed(2)),
-      interestAndFees: Number(totalInterestAndFees.toFixed(2)),
-    },
-    metrics: {
-      applications: applicationCount,
-      approvedOrActive: approvedOrActiveCount,
-      approvalRate,
-    },
-    trend: rows.map((row) => ({
-      date: row.created_at,
-      loanAmount: Number(row.loan_amount),
-      repayableAmount: Number(row.total_repayable),
-      status: row.status,
-    })),
-  };
+  return buildFinancialInsights({
+    loans,
+    paymentsByLoan,
+    creditLimit: getPreApprovedLimit(paidRepaymentCount),
+  });
 }
 
 function formatApplication(row, paymentRows = []) {
@@ -568,6 +544,7 @@ function formatApplication(row, paymentRows = []) {
     monthlyPayment: Number(row.monthly_payment),
     monthlyPaymentFormatted: formatCurrency(row.monthly_payment),
     loanPurpose: row.loan_purpose || 'Personal Loan',
+    payoutMethod: row.payout_method || '',
     documents: parseStoredDocuments(row.application_documents),
     status: row.status,
     displayStatus: getUserDisplayStatus(row.status),
@@ -633,6 +610,7 @@ async function submitApplication(userId, payload) {
   const {
     loanAmount,
     monthlySalary,
+    payoutMethod = null,
     status = 'submitted',
     documents,
   } = payload;
@@ -663,8 +641,8 @@ async function submitApplication(userId, payload) {
     `INSERT INTO loan_applications (
       user_id, loan_amount, repayment_term_months,
       interest_amount, namfisa_fee, total_repayable, monthly_payment,
-      is_emergency, emergency_note, loan_purpose, application_documents, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
+      is_emergency, emergency_note, loan_purpose, payout_method, application_documents, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)`,
     [
       userId,
       loanAmount,
@@ -674,6 +652,7 @@ async function submitApplication(userId, payload) {
       summary.totalRepayable,
       summary.monthly,
       'Personal Loan',
+      payoutMethod,
       normalizedDocuments ? JSON.stringify(normalizedDocuments) : null,
       status,
     ]
@@ -719,6 +698,7 @@ async function updateApplication(userId, applicationId, payload) {
   } = payload;
   const repaymentTermMonths = getLoanTermMonths(loanAmount);
 
+  const payoutMethod = payload.payoutMethod || existing.payout_method || null;
   const existingDocuments = parseStoredDocuments(existing.application_documents);
   const uploadedDocuments = normalizeDocumentsInput(documents) || {};
   const hasNewDocuments = Object.keys(uploadedDocuments).length > 0;
@@ -733,12 +713,13 @@ async function updateApplication(userId, applicationId, payload) {
   const nextTermMonths = Number(repaymentTermMonths);
   const amountUnchanged = Number(existing.loan_amount) === nextLoanAmount;
   const termUnchanged = Number(existing.repayment_term_months) === nextTermMonths;
+  const payoutUnchanged = payoutMethod === (existing.payout_method || null);
 
-  if (amountUnchanged && termUnchanged && !hasNewDocuments) {
+  if (amountUnchanged && termUnchanged && payoutUnchanged && !hasNewDocuments) {
     return {
       updated: false,
       application: formatApplication(existing),
-      message: 'No changes were made. Update the amount, term, or documents before saving.',
+      message: 'No changes were made. Update the amount, payout method, or documents before saving.',
     };
   }
 
@@ -766,6 +747,7 @@ async function updateApplication(userId, applicationId, payload) {
          is_emergency = 0,
          emergency_note = NULL,
          loan_purpose = 'Personal Loan',
+         payout_method = ?,
          application_documents = ?,
          status = 'submitted'
      WHERE id = ? AND user_id = ?`,
@@ -776,6 +758,7 @@ async function updateApplication(userId, applicationId, payload) {
       summary.namfisaFee,
       summary.totalRepayable,
       summary.monthly,
+      payoutMethod,
       JSON.stringify(mergedDocuments),
       applicationId,
       userId,

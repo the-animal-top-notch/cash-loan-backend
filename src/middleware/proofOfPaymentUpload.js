@@ -58,14 +58,18 @@ const upload = multer({
 
 const proofOfPaymentUpload = upload.single('proofOfPayment');
 
-function validateUploadedProofOfPayment(req, res, next) {
-  if (req.body?.status === 'approved' && !req.file) {
+function requireProofOfPayment(req, res, next) {
+  if (!req.file) {
     return res.status(400).json({
       success: false,
-      message: 'Proof of payment image is required to approve this application',
+      message: 'Proof of payment image is required',
     });
   }
 
+  return next();
+}
+
+function validateUploadedProofOfPayment(req, res, next) {
   if (!req.file) {
     next();
     return;
@@ -142,6 +146,7 @@ function handleProofOfPaymentUploadError(err, req, res, next) {
 module.exports = {
   PUBLIC_ROOT,
   proofOfPaymentUpload,
+  requireProofOfPayment,
   validateUploadedProofOfPayment,
   getUploadedProofOfPaymentPath,
   normalizeApplicationStatusBody,

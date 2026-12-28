@@ -18,12 +18,24 @@ const { adminMiddleware, superAdminMiddleware } = require('../middleware/adminAu
 const { validateRequest, asyncHandler } = require('../middleware/validate');
 const {
   proofOfPaymentUpload,
+  requireProofOfPayment,
   validateUploadedProofOfPayment,
   normalizeApplicationStatusBody,
   handleProofOfPaymentUploadError,
 } = require('../middleware/proofOfPaymentUpload');
 
 const router = express.Router();
+
+function receiveProofOfPayment(req, res, next) {
+  proofOfPaymentUpload(req, res, (error) => {
+    if (error) {
+      handleProofOfPaymentUploadError(error, req, res, next);
+      return;
+    }
+
+    next();
+  });
+}
 
 router.use(authMiddleware, adminMiddleware);
 
@@ -51,21 +63,19 @@ router.patch(
 );
 router.patch(
   '/applications/:id/status',
-  (req, res, next) => {
-    proofOfPaymentUpload(req, res, (error) => {
-      if (error) {
-        handleProofOfPaymentUploadError(error, req, res, next);
-        return;
-      }
-
-      next();
-    });
-  },
+  receiveProofOfPayment,
   normalizeApplicationStatusBody,
   validateUploadedProofOfPayment,
   updateApplicationStatusRules,
   validateRequest,
   asyncHandler(adminController.updateApplicationStatus)
+);
+router.patch(
+  '/applications/:id/proof-of-payment',
+  receiveProofOfPayment,
+  requireProofOfPayment,
+  validateUploadedProofOfPayment,
+  asyncHandler(adminController.attachProofOfPayment)
 );
 router.get('/applications/:id/payments', asyncHandler(adminController.getApplicationPayments));
 router.patch('/payments/:id/receive', asyncHandler(adminController.markPaymentReceived));

@@ -5,6 +5,7 @@ const {
   MAX_LOAN_AMOUNT,
   getLoanTermMonths,
 } = require('../utils/loanCalculations');
+const { PAYOUT_METHODS } = require('../utils/payoutMethods');
 
 const ISSUE_TYPES = [
   'Login Problem',
@@ -35,6 +36,10 @@ const applyRules = [
       }
       return true;
     }),
+  body('payoutMethod')
+    .optional()
+    .isIn(PAYOUT_METHODS)
+    .withMessage('Choose Account Transfer or EFT to receive your funds'),
   body('status').optional().isIn(['draft', 'submitted']),
 ];
 

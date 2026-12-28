@@ -28,6 +28,7 @@ async function applyForLoan(req, res) {
     loanAmount: req.body.loanAmount,
     monthlySalary: req.body.monthlySalary,
     repaymentTermMonths: req.body.repaymentTermMonths,
+    payoutMethod: req.body.payoutMethod,
     status: req.body.status || 'submitted',
     documents,
   });
@@ -54,6 +55,7 @@ async function updateLoanApplication(req, res) {
     loanAmount: req.body.loanAmount,
     monthlySalary: req.body.monthlySalary,
     repaymentTermMonths: req.body.repaymentTermMonths,
+    payoutMethod: req.body.payoutMethod,
     documents,
   });
 
