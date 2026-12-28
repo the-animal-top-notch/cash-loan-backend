@@ -15,23 +15,47 @@ const smsHttpsAgent = new https.Agent({
   ca: [...tls.rootCertificates, smsIntermediateCa],
 });
 
-async function callExternalApi(param4, param5) {
+const SMS_TIMEOUT_MS = 15000;
+
+function smsUnavailableError() {
+  const error = new Error(
+    "We could not send your SMS right now. Please try again in a few minutes."
+  );
+  error.status = 503;
+  // Safe to show to customers in production (see errorHandler).
+  error.isPublic = true;
+  return error;
+}
+
+async function callExternalApi(destination, message) {
+  let response;
+  let text;
+
   try {
     const url = new URL(process.env.SMS_API_URL);
     url.searchParams.append("from_number", process.env.SMS_API_SENDERID);
     url.searchParams.append("username", process.env.SMS_API_USERNAME);
     url.searchParams.append("password", process.env.SMS_API_PASSWORD);
-    url.searchParams.append("destination", param4);
-    url.searchParams.append("message", param5);
+    url.searchParams.append("destination", destination);
+    url.searchParams.append("message", message);
 
-    const response = await fetch(url, { agent: smsHttpsAgent });
-    const text = await response.text();
-    console.log("SMS API response:", text);
-    return text;
+    response = await fetch(url, { agent: smsHttpsAgent, timeout: SMS_TIMEOUT_MS });
+    text = (await response.text()).trim();
   } catch (error) {
-    console.error("Error calling SMS API:", error);
-    throw error;
+    // Never log error.message: it contains the request URL, which includes the
+    // SMS password and the customer's OTP.
+    console.error("SMS API unreachable:", error.code || error.type || error.name);
+    throw smsUnavailableError();
   }
+
+  // ConnectSMS returns "0,Send successful" when the message is accepted.
+  if (!response.ok || text.split(",")[0].trim() !== "0") {
+    console.error("SMS API rejected message:", response.status, text.slice(0, 200));
+    throw smsUnavailableError();
+  }
+
+  console.log("SMS API response:", text);
+  return text;
 }
 
 module.exports = callExternalApi;
