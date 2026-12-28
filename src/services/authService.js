@@ -150,17 +150,19 @@ async function login({ phone, password }) {
 const GENERIC_FORGOT_PASSWORD_MESSAGE =
   'If an account exists for those details, a password reset code has been sent.';
 
+const PHONE_NOT_REGISTERED_MESSAGE =
+  'We could not find an account with this phone number. Please check the number and try again, or register for a new account.';
+
 async function forgotPassword(phone) {
   const normalizedPhone = normalizePhone(phone);
   const user = await findUserByPhone(normalizedPhone);
 
-  // Always return the same response to avoid account enumeration.
+  // Customers are told when a number is not registered. Admin numbers get the
+  // same reply so this page never reveals which numbers belong to admins.
   if (!user || isAdminRole(user.role)) {
-    return {
-      phone: normalizedPhone,
-      purpose: 'password_reset',
-      message: GENERIC_FORGOT_PASSWORD_MESSAGE,
-    };
+    const error = new Error(PHONE_NOT_REGISTERED_MESSAGE);
+    error.status = 404;
+    throw error;
   }
 
   await otpService.sendOtp(user.phone, 'password_reset');
@@ -168,7 +170,7 @@ async function forgotPassword(phone) {
   return {
     phone: normalizedPhone,
     purpose: 'password_reset',
-    message: GENERIC_FORGOT_PASSWORD_MESSAGE,
+    message: 'A password reset code has been sent to your phone.',
   };
 }
 
