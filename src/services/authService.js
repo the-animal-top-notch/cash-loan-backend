@@ -56,6 +56,17 @@ async function findUserByPhone(phone) {
   return rows[0] || null;
 }
 
+const PHONE_ALREADY_REGISTERED_MESSAGE =
+  'An account with this phone number already exists. Please sign in, or use Forgot Password on the sign-in page if you cannot remember your password.';
+
+async function assertPhoneNotRegistered(phone) {
+  if (await findUserByPhone(phone)) {
+    const error = new Error(PHONE_ALREADY_REGISTERED_MESSAGE);
+    error.status = 409;
+    throw error;
+  }
+}
+
 async function register({
   phone,
   password,
@@ -69,12 +80,7 @@ async function register({
 }) {
   const normalizedPhone = normalizePhone(phone);
 
-  const existing = await findUserByPhone(normalizedPhone);
-  if (existing) {
-    const error = new Error('Phone number already registered');
-    error.status = 409;
-    throw error;
-  }
+  await assertPhoneNotRegistered(normalizedPhone);
 
   await otpService.consumeVerifiedOtp(normalizedPhone, otp, 'registration');
 
@@ -544,6 +550,7 @@ async function updateProfile(userId, {
 }
 
 module.exports = {
+  assertPhoneNotRegistered,
   register,
   login,
   adminLogin,

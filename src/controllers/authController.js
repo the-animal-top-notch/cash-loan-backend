@@ -3,6 +3,12 @@ const otpService = require('../services/otpService');
 
 async function sendOtp(req, res) {
   const { phone, purpose } = req.body;
+
+  // Tell existing customers before sending an SMS, not after the whole form.
+  if (purpose === 'registration') {
+    await authService.assertPhoneNotRegistered(phone);
+  }
+
   const result = await otpService.sendOtp(phone, purpose);
 
   res.status(200).json({
