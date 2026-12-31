@@ -21,6 +21,12 @@ const {
   ISSUE_STATUSES,
 } = require('../utils/issueStatus');
 const { reserveLoanAmount, releaseLoanAmount } = require('./lendingPoolService');
+const {
+  getApplicantTier,
+  getTierLabel,
+  getPreApprovedLimit,
+  getSalaryLoanPercent,
+} = require('../utils/loanCalculations');
 
 function formatCurrency(value) {
   return Number(value || 0).toLocaleString('en-NA', {
@@ -81,7 +87,54 @@ function getActionLabel(status) {
   return 'Review';
 }
 
-function formatApplication(row) {
+// Read-only context for the admin affordability calculator. Nothing from the
+// calculator itself is stored; these figures come from existing records.
+async function getAffordabilityContexts(userIds) {
+  const ids = [...new Set(userIds)];
+  const contexts = new Map();
+
+  if (ids.length === 0) {
+    return contexts;
+  }
+
+  const [rows] = await pool.execute(
+    `SELECT user_id,
+            SUM(status = 'paid') AS paid_count,
+            SUM(status = 'late') AS late_count,
+            SUM(status = 'missed') AS missed_count
+     FROM loan_payments
+     WHERE user_id IN (${ids.map(() => '?').join(', ')})
+     GROUP BY user_id`,
+    ids
+  );
+
+  rows.forEach((row) => {
+    contexts.set(row.user_id, {
+      paidRepaymentCount: Number(row.paid_count) || 0,
+      latePaymentCount: Number(row.late_count) || 0,
+      missedPaymentCount: Number(row.missed_count) || 0,
+    });
+  });
+
+  return contexts;
+}
+
+function formatAffordabilityContext(counts = {}) {
+  const paidRepaymentCount = counts.paidRepaymentCount || 0;
+  const applicantTier = getApplicantTier(paidRepaymentCount);
+
+  return {
+    paidRepaymentCount,
+    latePaymentCount: counts.latePaymentCount || 0,
+    missedPaymentCount: counts.missedPaymentCount || 0,
+    applicantTier,
+    applicantTierLabel: getTierLabel(applicantTier),
+    tierMaxLoanAmount: getPreApprovedLimit(paidRepaymentCount),
+    salaryLoanPercent: getSalaryLoanPercent(applicantTier),
+  };
+}
+
+function formatApplication(row, affordabilityCounts) {
   const firstName = row.first_name || '';
   const lastName = row.last_name || '';
   const fullName = `${firstName} ${lastName}`.trim() || row.username || 'Applicant';
@@ -103,10 +156,15 @@ function formatApplication(row) {
     loanAmountFormatted: `N$ ${formatCurrency(row.loan_amount)}`,
     termMonths: row.repayment_term_months,
     termLabel: `${row.repayment_term_months} Month Term`,
+    interestAmount: Number(row.interest_amount),
+    namfisaFee: Number(row.namfisa_fee),
+    totalRepayable: Number(row.total_repayable),
+    monthlyPayment: Number(row.monthly_payment),
     interestAmountFormatted: `N$ ${formatCurrency(row.interest_amount)}`,
     namfisaFeeFormatted: `N$ ${formatCurrency(row.namfisa_fee)}`,
     totalRepayableFormatted: `N$ ${formatCurrency(row.total_repayable)}`,
     monthlyPaymentFormatted: `N$ ${formatCurrency(row.monthly_payment)}`,
+    affordability: formatAffordabilityContext(affordabilityCounts),
     purpose: getLoanPurpose(row),
     payoutMethodLabel: getPayoutMethodLabel(row.payout_method),
     submissionDate: row.created_at,
@@ -203,8 +261,12 @@ async function getApplications({ search = '', page = 1, limit = 20 }) {
     [searchTerm, searchTerm, searchTerm, searchTerm, searchTerm]
   );
 
+  const affordabilityContexts = await getAffordabilityContexts(rows.map((row) => row.user_id));
+
   return {
-    applications: rows.map(formatApplication),
+    applications: rows.map((row) =>
+      formatApplication(row, affordabilityContexts.get(row.user_id))
+    ),
     pagination: {
       page: pagination.page,
       limit: pagination.limit,
@@ -331,7 +393,9 @@ async function updateApplicationStatus(
     await markLoanPaymentsClosed(applicationId);
   }
 
-  return formatApplication(rows[0]);
+  const affordabilityContexts = await getAffordabilityContexts([rows[0].user_id]);
+
+  return formatApplication(rows[0], affordabilityContexts.get(rows[0].user_id));
 }
 
 async function attachProofOfPayment(applicationId, proofOfPaymentPath) {
@@ -391,7 +455,10 @@ async function attachProofOfPayment(applicationId, proofOfPaymentPath) {
   }
 
   return {
-    application: formatApplication(rows[0]),
+    application: formatApplication(
+      rows[0],
+      (await getAffordabilityContexts([rows[0].user_id])).get(rows[0].user_id)
+    ),
     isReplacement: Boolean(previousPath),
   };
 }
