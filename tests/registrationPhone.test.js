@@ -34,12 +34,14 @@ const sendCode = () =>
     .send({ phone: '0812345678', purpose: 'registration' });
 
 test('tells an existing customer before any SMS is sent', async () => {
-  pool.execute.mockResolvedValue([[{ id: 2, phone: '264812345678', role: 'user' }]]);
+  pool.execute
+    .mockResolvedValueOnce([[]])
+    .mockResolvedValueOnce([[{ id: 2, phone: '264812345678', role: 'user' }]]);
   const response = await sendCode();
 
   expect(response.status).toBe(409);
   expect(response.body).toEqual({ success: false, message: ALREADY_REGISTERED });
-  expect(pool.execute.mock.calls[0][1]).toEqual(['264812345678']);
+  expect(pool.execute.mock.calls[1][1]).toEqual(['264812345678']);
   expect(otpService.sendOtp).not.toHaveBeenCalled();
 });
 

@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS users (
   town VARCHAR(100) NULL,
   is_phone_verified TINYINT(1) NOT NULL DEFAULT 0,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
+  is_loan_blocked TINYINT(1) NOT NULL DEFAULT 0,
+  loan_block_reason VARCHAR(500) NULL,
   role ENUM('user', 'admin', 'super_admin') NOT NULL DEFAULT 'user',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -77,10 +79,12 @@ CREATE TABLE IF NOT EXISTS loan_applications (
   loan_purpose VARCHAR(100) NULL,
   payout_method ENUM('account_transfer', 'eft') NULL,
   application_documents LONGTEXT NULL,
+  created_by_admin TINYINT(1) NOT NULL DEFAULT 0,
   decision_reason TEXT NULL,
   deduction_dates JSON NULL,
   proof_of_payment_path VARCHAR(500) NULL,
-  status ENUM('draft', 'submitted', 'approved', 'rejected', 'active', 'closed') NOT NULL DEFAULT 'submitted',
+  additional_images JSON NULL,
+  status ENUM('draft', 'awaiting_acceptance', 'submitted', 'approved', 'rejected', 'active', 'closed') NOT NULL DEFAULT 'submitted',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -156,5 +160,8 @@ CREATE TABLE IF NOT EXISTS system_settings (
 );
 
 INSERT INTO system_settings (setting_key, setting_value)
-VALUES ('namfisa_fee_rate', '0.01')
+VALUES
+  ('namfisa_fee_rate', '0.01'),
+  ('available_to_loan', '500000'),
+  ('site_maintenance', '0')
 ON DUPLICATE KEY UPDATE setting_key = setting_key;

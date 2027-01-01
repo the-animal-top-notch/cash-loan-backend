@@ -40,6 +40,46 @@ async function applyForLoan(req, res) {
   });
 }
 
+async function acceptLoanOffer(req, res) {
+  const applicationId = Number(req.params.id);
+
+  if (!Number.isInteger(applicationId) || applicationId <= 0) {
+    const error = new Error('Invalid application id');
+    error.status = 400;
+    throw error;
+  }
+
+  const documents = buildDocumentsFromFiles(req.files);
+  const application = await dashboardService.acceptLoanOffer(req.user.userId, applicationId, {
+    monthlySalary: req.body.monthlySalary,
+    documents,
+  });
+
+  res.json({
+    success: true,
+    message: 'Loan accepted and approved',
+    data: application,
+  });
+}
+
+async function declineLoanOffer(req, res) {
+  const applicationId = Number(req.params.id);
+
+  if (!Number.isInteger(applicationId) || applicationId <= 0) {
+    const error = new Error('Invalid application id');
+    error.status = 400;
+    throw error;
+  }
+
+  const application = await dashboardService.declineLoanOffer(req.user.userId, applicationId);
+
+  res.json({
+    success: true,
+    message: 'Loan offer declined',
+    data: application,
+  });
+}
+
 async function updateLoanApplication(req, res) {
   const applicationId = Number(req.params.id);
 
@@ -212,6 +252,8 @@ module.exports = {
   getDashboard,
   getFinancialInsights,
   applyForLoan,
+  acceptLoanOffer,
+  declineLoanOffer,
   updateLoanApplication,
   deleteLoanApplication,
   getLoanApplications,

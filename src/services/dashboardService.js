@@ -11,7 +11,7 @@ const {
   calculateLoanSummary,
   roundMoney,
 } = require('../utils/loanCalculations');
-const { getPaidRepaymentCount } = require('../utils/loanPayments');
+const { getPaidRepaymentCount, generatePaymentSchedule } = require('../utils/loanPayments');
 const {
   getPortfolioPosition,
   getCreditUsedPercent,
@@ -32,16 +32,22 @@ const {
   getLendingPoolSummary,
   getEffectiveMaxLoanAmount,
   getPoolExhaustedMessage,
+  reserveLoanAmount,
+  releaseLoanAmount,
 } = require('./lendingPoolService');
 const { getNamfisaFeeRate } = require('./loanFeeSettingsService');
+const { getSiteMaintenance, MAINTENANCE_MESSAGE } = require('./maintenanceSettingsService');
+const { formatAdditionalImages } = require('../utils/additionalImages');
 const {
   formatDeductionDatesForResponse,
   formatDeductionDateLabel,
   parseDeductionDates,
+  validateDeductionDates,
 } = require('../utils/deductionDates');
 
 const ACTIVE_LOAN_STATUSES = ['approved', 'active'];
-const PENDING_APPLICATION_STATUSES = ['submitted'];
+const AWAITING_ACCEPTANCE_STATUS = 'awaiting_acceptance';
+const PENDING_APPLICATION_STATUSES = [AWAITING_ACCEPTANCE_STATUS, 'submitted'];
 const BLOCKING_APPLICATION_STATUSES = [...PENDING_APPLICATION_STATUSES, ...ACTIVE_LOAN_STATUSES];
 // Rejected applications do not advance the applicant tier (limit / interest).
 const PRIOR_LOAN_STATUSES = ['approved', 'active', 'closed'];
@@ -119,18 +125,23 @@ function getActiveLoanBlockMessage() {
   return 'You already have an active loan. You can apply again once your current loan is closed.';
 }
 
-function getPendingApplicationBlockMessage() {
+function getPendingApplicationBlockMessage(status) {
+  if (status === AWAITING_ACCEPTANCE_STATUS) {
+    return 'You already have a loan offer waiting for your acceptance. Accept or decline it from your applications list.';
+  }
+
   return 'You already have a loan application under review. You can update or delete it from your applications list.';
 }
 
 async function getPendingLoanApplication(userId) {
+  const placeholders = PENDING_APPLICATION_STATUSES.map(() => '?').join(', ');
   const [rows] = await pool.execute(
     `SELECT id, status, loan_amount, created_at
      FROM loan_applications
-     WHERE user_id = ? AND status = 'submitted'
+     WHERE user_id = ? AND status IN (${placeholders})
      ORDER BY created_at DESC
      LIMIT 1`,
-    [userId]
+    [userId, ...PENDING_APPLICATION_STATUSES]
   );
 
   return rows[0] || null;
@@ -191,7 +202,7 @@ async function assertUserCanApply(userId) {
   const pendingApplication = await getPendingLoanApplication(userId);
 
   if (pendingApplication) {
-    const error = new Error(getPendingApplicationBlockMessage());
+    const error = new Error(getPendingApplicationBlockMessage(pendingApplication.status));
     error.status = 409;
     throw error;
   }
@@ -275,6 +286,10 @@ function formatPercent(value) {
 }
 
 function getUserDisplayStatus(status) {
+  if (status === AWAITING_ACCEPTANCE_STATUS) {
+    return 'Awaiting your acceptance';
+  }
+
   if (status === 'submitted') {
     return 'Submitted (pending review)';
   }
@@ -295,7 +310,7 @@ function getUserDisplayStatus(status) {
 }
 
 function pickCurrentApplication(applications) {
-  const priority = ['submitted', 'active', 'approved', 'closed'];
+  const priority = [AWAITING_ACCEPTANCE_STATUS, 'submitted', 'active', 'approved', 'closed'];
 
   for (const status of priority) {
     const match = applications.find((application) => application.status === status);
@@ -368,6 +383,7 @@ async function getDashboardSummary(userId) {
 
   const activeLoan = applications.find((app) => app.status === 'active')
     || applications.find((app) => app.status === 'approved');
+  const awaitingAcceptance = applications.find((app) => app.status === AWAITING_ACCEPTANCE_STATUS);
   const pendingApplication = applications.find((app) => app.status === 'submitted');
   const loanForSchedule = activeLoan || pendingApplication;
   const blockingApplication = applications.find((app) =>
@@ -397,6 +413,7 @@ async function getDashboardSummary(userId) {
   const interestRate = getInterestRateForApplicant();
   const namfisaFeeRate = await getNamfisaFeeRate();
   const lendingPool = await getLendingPoolSummary();
+  const siteMaintenance = await getSiteMaintenance();
   const effectiveMaxLoanAmount = getEffectiveMaxLoanAmount(
     preApprovedLimit,
     lendingPool.remainingAmount
@@ -442,24 +459,31 @@ async function getDashboardSummary(userId) {
     approvalRate,
     currentStatus: activeLoan
       ? 'Active Loan'
-      : pendingApplication
-        ? 'Submitted (pending review)'
-        : 'No Active Loan',
+      : awaitingAcceptance
+        ? 'Awaiting your acceptance'
+        : pendingApplication
+          ? 'Submitted (pending review)'
+          : 'No Active Loan',
     isAccountActive,
     isLoanBlocked,
     canApplyForLoan:
-      isAccountActive
+      !siteMaintenance.maintenanceMode
+      && isAccountActive
       && !isLoanBlocked
       && !blockingApplication
       && lendingPool.canAcceptApplications,
-    activeLoanStatus: blockingActiveLoan?.status || pendingApplication?.status || null,
-    applyBlockMessage: !isAccountActive
+    activeLoanStatus: blockingActiveLoan?.status || awaitingAcceptance?.status || pendingApplication?.status || null,
+    applyBlockMessage: siteMaintenance.maintenanceMode
+      ? MAINTENANCE_MESSAGE
+      : !isAccountActive
       ? getAccountDeactivatedMessage()
       : isLoanBlocked
         ? getLoanBlockedMessage(loanBlockReason)
-        : pendingApplication
-          ? getPendingApplicationBlockMessage()
-          : !lendingPool.canAcceptApplications
+        : awaitingAcceptance
+          ? getPendingApplicationBlockMessage(AWAITING_ACCEPTANCE_STATUS)
+          : pendingApplication
+            ? getPendingApplicationBlockMessage(pendingApplication.status)
+            : !lendingPool.canAcceptApplications
             ? getPoolExhaustedMessage()
             : blockingActiveLoan
               ? getActiveLoanBlockMessage()
@@ -538,7 +562,9 @@ function formatApplication(row, paymentRows = []) {
     loanAmountFormatted: formatCurrency(row.loan_amount),
     repaymentTermMonths: row.repayment_term_months,
     interestAmount: Number(row.interest_amount),
+    interestAmountFormatted: formatCurrency(row.interest_amount),
     namfisaFee: Number(row.namfisa_fee),
+    namfisaFeeFormatted: formatCurrency(row.namfisa_fee),
     totalRepayable: Number(row.total_repayable),
     totalRepayableFormatted: formatCurrency(row.total_repayable),
     monthlyPayment: Number(row.monthly_payment),
@@ -546,6 +572,7 @@ function formatApplication(row, paymentRows = []) {
     loanPurpose: row.loan_purpose || 'Personal Loan',
     payoutMethod: row.payout_method || '',
     documents: parseStoredDocuments(row.application_documents),
+    additionalImages: formatAdditionalImages(row.additional_images),
     status: row.status,
     displayStatus: getUserDisplayStatus(row.status),
     decisionReason: row.decision_reason || '',
@@ -553,6 +580,8 @@ function formatApplication(row, paymentRows = []) {
     createdAt: row.created_at,
     canUpdate: row.status === 'submitted',
     canDelete: row.status === 'submitted',
+    canAccept: row.status === AWAITING_ACCEPTANCE_STATUS,
+    canDecline: row.status === AWAITING_ACCEPTANCE_STATUS,
   };
 }
 
@@ -779,6 +808,145 @@ async function updateApplication(userId, applicationId, payload) {
     application: formatApplication(rows[0]),
     message: 'Loan application updated successfully',
   };
+}
+
+async function getOwnedAwaitingApplication(userId, applicationId) {
+  const [rows] = await pool.execute(
+    `SELECT * FROM loan_applications
+     WHERE id = ? AND user_id = ?
+     LIMIT 1`,
+    [applicationId, userId]
+  );
+
+  if (!rows[0]) {
+    const error = new Error('Loan offer not found');
+    error.status = 404;
+    throw error;
+  }
+
+  if (rows[0].status !== AWAITING_ACCEPTANCE_STATUS) {
+    const error = new Error('Only a loan waiting for your acceptance can be accepted or declined');
+    error.status = 400;
+    throw error;
+  }
+
+  return rows[0];
+}
+
+async function acceptLoanOffer(userId, applicationId, payload) {
+  const existing = await getOwnedAwaitingApplication(userId, applicationId);
+  const isAccountActive = await getUserIsActive(userId);
+
+  if (!isAccountActive) {
+    const error = new Error(getAccountDeactivatedMessage());
+    error.status = 403;
+    throw error;
+  }
+
+  const { isLoanBlocked, loanBlockReason } = await getUserLoanBlockStatus(userId);
+
+  if (isLoanBlocked) {
+    const error = new Error(getLoanBlockedMessage(loanBlockReason));
+    error.status = 403;
+    throw error;
+  }
+
+  const existingDocuments = parseStoredDocuments(existing.application_documents);
+  const uploadedDocuments = normalizeDocumentsInput(payload.documents) || {};
+  const normalizedDocuments = {
+    ...existingDocuments,
+    ...uploadedDocuments,
+  };
+  validateSubmittedDocuments(normalizedDocuments);
+
+  const salary = Number(payload.monthlySalary);
+  if (Number.isFinite(salary) && salary > 0) {
+    const pricing = await buildLoanPricing(userId, applicationId);
+    await assertLoanAmountAllowed(
+      existing.loan_amount,
+      pricing.preApprovedLimit,
+      salary,
+      pricing.applicantTier
+    );
+  } else if (!existingDocuments.certifiedId || !existingDocuments.bankStatement || !existingDocuments.payslip) {
+    const error = new Error('Monthly salary is required and must be greater than 0');
+    error.status = 400;
+    throw error;
+  }
+
+  // Admin-created loans are approved by the client's acceptance. The deduction
+  // dates were set when the admin created the loan, so no second review is needed.
+  let deductionDates;
+  try {
+    deductionDates = validateDeductionDates(
+      parseDeductionDates(existing.deduction_dates),
+      Number(existing.repayment_term_months)
+    );
+  } catch (error) {
+    const missingDates = new Error(
+      'This loan is missing deduction dates. Ask the office to cancel it and create it again.'
+    );
+    missingDates.status = 400;
+    throw missingDates;
+  }
+
+  await reserveLoanAmount(existing.loan_amount);
+
+  try {
+    const [updateResult] = await pool.execute(
+      `UPDATE loan_applications
+       SET application_documents = ?,
+           deduction_dates = ?,
+           status = 'approved',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND user_id = ? AND status = ?`,
+      [
+        JSON.stringify(normalizedDocuments),
+        JSON.stringify(deductionDates),
+        applicationId,
+        userId,
+        AWAITING_ACCEPTANCE_STATUS,
+      ]
+    );
+
+    if (updateResult.affectedRows === 0) {
+      const error = new Error('Only a loan waiting for your acceptance can be accepted or declined');
+      error.status = 400;
+      throw error;
+    }
+  } catch (error) {
+    await releaseLoanAmount(existing.loan_amount);
+    throw error;
+  }
+
+  const [rows] = await pool.execute(
+    'SELECT * FROM loan_applications WHERE id = ?',
+    [applicationId]
+  );
+
+  await generatePaymentSchedule(rows[0]);
+
+  return formatApplication(rows[0]);
+}
+
+async function declineLoanOffer(userId, applicationId) {
+  await getOwnedAwaitingApplication(userId, applicationId);
+
+  await pool.execute(
+    `UPDATE loan_applications
+     SET status = 'rejected',
+         decision_reason = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ? AND user_id = ? AND status = ?`,
+    ['Declined by the client.', applicationId, userId, AWAITING_ACCEPTANCE_STATUS]
+  );
+
+  const [rows] = await pool.execute(
+    'SELECT * FROM loan_applications WHERE id = ?',
+    [applicationId]
+  );
+
+  return formatApplication(rows[0]);
 }
 
 async function deleteApplication(userId, applicationId) {
@@ -1062,6 +1230,11 @@ module.exports = {
   getPendingLoanApplication,
   getActiveLoanBlockMessage,
   getPendingApplicationBlockMessage,
+  assertUserCanApply,
+  buildLoanPricing,
+  assertLoanAmountAllowed,
+  acceptLoanOffer,
+  declineLoanOffer,
   getDashboardSummary,
   getFinancialInsights,
   submitApplication,

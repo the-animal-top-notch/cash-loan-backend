@@ -2,6 +2,7 @@ const express = require('express');
 const dashboardController = require('../controllers/dashboardController');
 const {
   applyRules,
+  acceptLoanOfferRules,
   nominationRules,
   issueRules,
   updateProfileRules,
@@ -21,6 +22,7 @@ const {
   handleIssueUploadError,
 } = require('../middleware/issueUpload');
 const { validateRequest, asyncHandler } = require('../middleware/validate');
+const { blockClientMaintenance } = require('../middleware/maintenance');
 
 const router = express.Router();
 
@@ -32,6 +34,7 @@ router.get('/financial-insights', asyncHandler(dashboardController.getFinancialI
 
 router.post(
   '/apply',
+  blockClientMaintenance,
   (req, res, next) => {
     loanDocumentUpload(req, res, (error) => {
       if (error) {
@@ -51,8 +54,33 @@ router.post(
 
 router.get('/applications', asyncHandler(dashboardController.getLoanApplications));
 
+router.post(
+  '/applications/:id/accept',
+  (req, res, next) => {
+    loanDocumentUpload(req, res, (error) => {
+      if (error) {
+        handleLoanUploadError(error, req, res, next);
+        return;
+      }
+
+      next();
+    });
+  },
+  validateUploadedLoanDocuments,
+  normalizeApplyBody,
+  acceptLoanOfferRules,
+  validateRequest,
+  asyncHandler(dashboardController.acceptLoanOffer)
+);
+
+router.post(
+  '/applications/:id/decline',
+  asyncHandler(dashboardController.declineLoanOffer)
+);
+
 router.patch(
   '/applications/:id',
+  blockClientMaintenance,
   (req, res, next) => {
     loanDocumentUpload(req, res, (error) => {
       if (error) {

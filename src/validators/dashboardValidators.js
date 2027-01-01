@@ -86,6 +86,13 @@ const changePasswordRules = [
     .withMessage('Passwords do not match'),
 ];
 
+const acceptLoanOfferRules = [
+  body('monthlySalary')
+    .optional({ values: 'falsy' })
+    .isFloat({ gt: 0 })
+    .withMessage('Monthly salary must be greater than 0'),
+];
+
 const suggestionRules = [
   body('suggestion')
     .trim()
@@ -97,6 +104,7 @@ const suggestionRules = [
 
 module.exports = {
   applyRules,
+  acceptLoanOfferRules,
   nominationRules,
   issueRules,
   updateProfileRules,

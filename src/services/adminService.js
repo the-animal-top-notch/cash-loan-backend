@@ -1,10 +1,22 @@
+const bcrypt = require('bcryptjs');
 const pool = require('../config/db');
 const { normalizePhone, sanitizePagination } = require('../utils/helpers');
-const { formatDocumentsForReview, parseStoredDocuments } = require('../utils/loanDocuments');
+const {
+  formatDocumentsForReview,
+  parseStoredDocuments,
+  normalizeDocumentsInput,
+  validateSubmittedDocuments,
+} = require('../utils/loanDocuments');
 const { rowsToXlsxBuffer } = require('../utils/xlsxExport');
 const { sendLoanDecisionSms, sendLoanPaidOutSms } = require('./loanNotificationService');
 const { deleteProofOfPaymentFile } = require('../utils/proofOfPayment');
-const { getPayoutMethodLabel } = require('../utils/payoutMethods');
+const {
+  ADDITIONAL_IMAGE_SLOTS,
+  parseAdditionalImages,
+  formatAdditionalImages,
+  deleteAdditionalImageFile,
+} = require('../utils/additionalImages');
+const { getPayoutMethodLabel, PAYOUT_METHODS } = require('../utils/payoutMethods');
 const {
   generatePaymentSchedule,
   markLoanPaymentsClosed,
@@ -20,13 +32,21 @@ const {
   getIssueStatusClass,
   ISSUE_STATUSES,
 } = require('../utils/issueStatus');
-const { reserveLoanAmount, releaseLoanAmount } = require('./lendingPoolService');
+const {
+  reserveLoanAmount,
+  releaseLoanAmount,
+} = require('./lendingPoolService');
 const {
   getApplicantTier,
   getTierLabel,
   getPreApprovedLimit,
   getSalaryLoanPercent,
+  getLoanTermMonths,
+  calculateLoanSummary,
+  MIN_LOAN_AMOUNT,
+  MAX_LOAN_AMOUNT,
 } = require('../utils/loanCalculations');
+const dashboardService = require('./dashboardService');
 
 function formatCurrency(value) {
   return Number(value || 0).toLocaleString('en-NA', {
@@ -48,6 +68,10 @@ function getLoanPurpose(row) {
 }
 
 function getDisplayStatus(status) {
+  if (status === 'awaiting_acceptance') {
+    return 'Awaiting Acceptance';
+  }
+
   if (status === 'submitted') {
     return 'Pending Review';
   }
@@ -72,7 +96,7 @@ function getDisplayStatus(status) {
 }
 
 function getActionLabel(status) {
-  if (status === 'submitted') {
+  if (status === 'awaiting_acceptance' || status === 'submitted') {
     return 'Review';
   }
 
@@ -172,11 +196,13 @@ function formatApplication(row, affordabilityCounts) {
     displayStatus: getDisplayStatus(row.status),
     actionLabel: getActionLabel(row.status),
     isEmergency: Boolean(row.is_emergency),
+    createdByAdmin: Boolean(row.created_by_admin),
     emergencyNote: row.emergency_note || '',
     decisionReason: row.decision_reason || '',
     deductionDates: formatDeductionDatesForResponse(row.deduction_dates),
     proofOfPaymentPath: row.proof_of_payment_path || '',
     proofOfPaymentUrl: row.proof_of_payment_path || null,
+    additionalImages: formatAdditionalImages(row.additional_images),
     documents: formatDocumentsForReview(row.application_documents, Boolean(row.is_emergency)),
   };
 }
@@ -309,6 +335,12 @@ async function updateApplicationStatus(
   const previousStatus = existingApplication.status;
   const trimmedReason = reason?.trim() || '';
 
+  if (previousStatus === 'awaiting_acceptance' && status !== 'rejected') {
+    const error = new Error('The client must accept this loan before it can be reviewed');
+    error.status = 409;
+    throw error;
+  }
+
   if (status === 'rejected' && !trimmedReason) {
     const error = new Error('Rejection reason is required');
     error.status = 400;
@@ -381,7 +413,9 @@ async function updateApplicationStatus(
     [applicationId]
   );
 
-  if (['approved', 'rejected'].includes(status)) {
+  // Admin-created loans wait for the client. No SMS is sent until that loan
+  // has been accepted and then approved or rejected in the normal review.
+  if (['approved', 'rejected'].includes(status) && previousStatus !== 'awaiting_acceptance') {
     await sendLoanDecisionSms(rows[0], status, trimmedReason);
   }
 
@@ -461,6 +495,232 @@ async function attachProofOfPayment(applicationId, proofOfPaymentPath) {
     ),
     isReplacement: Boolean(previousPath),
   };
+}
+
+async function attachAdditionalImage(applicationId, slot, uploadedImage) {
+  const imageSlot = Number(slot);
+
+  if (!ADDITIONAL_IMAGE_SLOTS.includes(imageSlot)) {
+    const error = new Error('Choose additional image 1, 2, 3, or 4');
+    error.status = 400;
+    throw error;
+  }
+
+  if (!uploadedImage?.path) {
+    const error = new Error('Choose an image to attach');
+    error.status = 400;
+    throw error;
+  }
+
+  const [existingRows] = await pool.execute(
+    'SELECT id, user_id, additional_images FROM loan_applications WHERE id = ? LIMIT 1',
+    [applicationId]
+  );
+
+  if (existingRows.length === 0) {
+    deleteAdditionalImageFile(uploadedImage.path);
+    const error = new Error('Application not found');
+    error.status = 404;
+    throw error;
+  }
+
+  const currentImages = parseAdditionalImages(existingRows[0].additional_images);
+  const previousImage = currentImages.find((image) => image.slot === imageSlot);
+  const nextImages = [
+    ...currentImages.filter((image) => image.slot !== imageSlot),
+    {
+      slot: imageSlot,
+      name: uploadedImage.name || `Additional image ${imageSlot}`,
+      path: uploadedImage.path,
+    },
+  ].sort((left, right) => left.slot - right.slot);
+
+  try {
+    await pool.execute(
+      `UPDATE loan_applications
+       SET additional_images = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+      [JSON.stringify(nextImages), applicationId]
+    );
+  } catch (error) {
+    deleteAdditionalImageFile(uploadedImage.path);
+    throw error;
+  }
+
+  if (previousImage?.path && previousImage.path !== uploadedImage.path) {
+    deleteAdditionalImageFile(previousImage.path);
+  }
+
+  const [rows] = await pool.execute(
+    `SELECT la.*, u.first_name, u.last_name, u.email, u.username, u.phone
+     FROM loan_applications la
+     INNER JOIN users u ON u.id = la.user_id
+     WHERE la.id = ?`,
+    [applicationId]
+  );
+
+  return formatApplication(
+    rows[0],
+    (await getAffordabilityContexts([rows[0].user_id])).get(rows[0].user_id)
+  );
+}
+
+const CLIENT_PASSWORD_SALT_ROUNDS = 12;
+
+// Creates a customer account on the customer's behalf, for example when they
+// register at the office. The phone is treated as verified because the admin
+// confirmed it in person.
+async function createClient({ phone, password, firstName, lastName, age, region, town }) {
+  const normalizedPhone = normalizePhone(phone);
+
+  const [existingRows] = await pool.execute(
+    'SELECT id FROM users WHERE phone = ? LIMIT 1',
+    [normalizedPhone]
+  );
+
+  if (existingRows.length > 0) {
+    const error = new Error('An account with this phone number already exists');
+    error.status = 409;
+    throw error;
+  }
+
+  const passwordHash = await bcrypt.hash(password, CLIENT_PASSWORD_SALT_ROUNDS);
+
+  const [result] = await pool.execute(
+    `INSERT INTO users (
+      phone, verified_phone_number, password_hash, first_name, last_name,
+      age, region, town, is_phone_verified, is_active, role
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'user')`,
+    [
+      normalizedPhone,
+      normalizedPhone,
+      passwordHash,
+      firstName.trim(),
+      lastName.trim(),
+      Number(age),
+      region.trim(),
+      town.trim(),
+    ]
+  );
+
+  return {
+    id: result.insertId,
+    name: `${firstName.trim()} ${lastName.trim()}`,
+    phone: normalizedPhone,
+    region: region.trim(),
+    town: town.trim(),
+    isActive: true,
+    isLoanBlocked: false,
+    loanBlockReason: '',
+    isPhoneVerified: true,
+  };
+}
+
+async function createLoanForUser({
+  userId,
+  loanAmount,
+  monthlySalary,
+  payoutMethod,
+  documents,
+  firstDeductionDate,
+}) {
+  const amount = Number(loanAmount);
+  const salary = Number(monthlySalary);
+  const normalizedDocuments = normalizeDocumentsInput(documents);
+
+  validateSubmittedDocuments(normalizedDocuments);
+
+  if (!Number.isInteger(Number(userId)) || Number(userId) <= 0) {
+    const error = new Error('Choose a client for this loan');
+    error.status = 400;
+    throw error;
+  }
+
+  if (!Number.isFinite(amount) || amount < MIN_LOAN_AMOUNT || amount > MAX_LOAN_AMOUNT) {
+    const error = new Error(
+      `Loan amount must be between N$${MIN_LOAN_AMOUNT} and N$${MAX_LOAN_AMOUNT.toLocaleString('en-NA')}`
+    );
+    error.status = 400;
+    throw error;
+  }
+
+  if (!Number.isFinite(salary) || salary <= 0) {
+    const error = new Error('Monthly salary is required and must be greater than 0');
+    error.status = 400;
+    throw error;
+  }
+
+  if (!PAYOUT_METHODS.includes(payoutMethod)) {
+    const error = new Error('Choose Account Transfer or EFT to receive the funds');
+    error.status = 400;
+    throw error;
+  }
+
+  const [userRows] = await pool.execute(
+    `SELECT id, first_name, last_name, phone
+     FROM users
+     WHERE id = ? AND role = 'user'
+     LIMIT 1`,
+    [userId]
+  );
+
+  if (userRows.length === 0) {
+    const error = new Error('Client not found');
+    error.status = 404;
+    throw error;
+  }
+
+  await dashboardService.assertUserCanApply(userId);
+
+  const pricing = await dashboardService.buildLoanPricing(userId);
+  await dashboardService.assertLoanAmountAllowed(
+    amount,
+    pricing.preApprovedLimit,
+    salary,
+    pricing.applicantTier
+  );
+
+  const repaymentTermMonths = getLoanTermMonths(amount);
+  const summary = calculateLoanSummary(amount, repaymentTermMonths, {
+    interestRate: pricing.interestRate,
+    namfisaFeeRate: pricing.namfisaFeeRate,
+  });
+  const deductionDates = validateDeductionDates([firstDeductionDate], repaymentTermMonths);
+
+  const [result] = await pool.execute(
+    `INSERT INTO loan_applications (
+      user_id, loan_amount, repayment_term_months,
+      interest_amount, namfisa_fee, total_repayable, monthly_payment,
+      is_emergency, emergency_note, loan_purpose, payout_method, application_documents,
+      created_by_admin, deduction_dates, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, 1, ?, 'awaiting_acceptance')`,
+    [
+      userId,
+      amount,
+      repaymentTermMonths,
+      summary.interest,
+      summary.namfisaFee,
+      summary.totalRepayable,
+      summary.monthly,
+      'Personal Loan',
+      payoutMethod,
+      JSON.stringify(normalizedDocuments),
+      JSON.stringify(deductionDates),
+    ]
+  );
+
+  const [rows] = await pool.execute(
+    `SELECT la.*, u.first_name, u.last_name, u.email, u.username, u.phone
+     FROM loan_applications la
+     INNER JOIN users u ON u.id = la.user_id
+     WHERE la.id = ?`,
+    [result.insertId]
+  );
+
+  const affordabilityContexts = await getAffordabilityContexts([rows[0].user_id]);
+
+  return formatApplication(rows[0], affordabilityContexts.get(rows[0].user_id));
 }
 
 async function getUsers({ search = '', page = 1, limit = 20 }) {
@@ -1344,6 +1604,9 @@ module.exports = {
   exportApplications,
   updateApplicationStatus,
   attachProofOfPayment,
+  attachAdditionalImage,
+  createClient,
+  createLoanForUser,
   getUsers,
   exportUsers,
   updateUserStatus,

@@ -58,6 +58,30 @@ const upload = multer({
 
 const loanDocumentUpload = upload.fields(DOCUMENT_FIELDS);
 
+function relocateUploadedLoanDocuments(files, ownerUserId) {
+  const ownerId = sanitizeNumericSegment(ownerUserId, 'user id');
+  const uploadDir = path.join(UPLOAD_ROOT, ownerId, String(Date.now()));
+  const sourceDirs = new Set();
+
+  fs.mkdirSync(uploadDir, { recursive: true });
+
+  Object.values(files || {}).forEach((fileList) => {
+    (fileList || []).forEach((file) => {
+      sourceDirs.add(path.dirname(file.path));
+      const destination = path.join(uploadDir, path.basename(file.path));
+      fs.renameSync(file.path, destination);
+      file.path = destination;
+      file.destination = uploadDir;
+    });
+  });
+
+  sourceDirs.forEach((sourceDir) => {
+    if (sourceDir !== uploadDir && fs.existsSync(sourceDir) && fs.readdirSync(sourceDir).length === 0) {
+      fs.rmdirSync(sourceDir);
+    }
+  });
+}
+
 function validateUploadedLoanDocuments(req, res, next) {
   try {
     Object.values(req.files || {}).forEach((fileList) => {
@@ -83,6 +107,10 @@ function validateUploadedLoanDocuments(req, res, next) {
 }
 
 function normalizeApplyBody(req, res, next) {
+  if (req.body.userId !== undefined) {
+    req.body.userId = Number(req.body.userId);
+  }
+
   if (req.body.loanAmount !== undefined) {
     req.body.loanAmount = Number(req.body.loanAmount);
   }
@@ -126,6 +154,7 @@ module.exports = {
   PUBLIC_ROOT,
   UPLOAD_ROOT,
   loanDocumentUpload,
+  relocateUploadedLoanDocuments,
   validateUploadedLoanDocuments,
   normalizeApplyBody,
   handleLoanUploadError,

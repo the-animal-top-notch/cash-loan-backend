@@ -15,6 +15,8 @@ const {
 } = require('./middleware/security');
 const { PUBLIC_ROOT } = require('./utils/fileSecurity');
 const { authMiddleware } = require('./middleware/auth');
+const { getSiteMaintenance } = require('./services/maintenanceSettingsService');
+const { asyncHandler } = require('./middleware/validate');
 const { serveProtectedUpload } = require('./middleware/fileAccess');
 
 assertSecurityConfig();
@@ -62,6 +64,11 @@ app.get('/health', async (req, res) => {
 });
 
 app.get('/api/files', authMiddleware, serveProtectedUpload);
+
+app.get('/api/site-status', asyncHandler(async (req, res) => {
+  const status = await getSiteMaintenance();
+  res.json({ success: true, data: status });
+}));
 
 app.use('/api/auth', authRoutes);
 app.use('/api/dashboard', dashboardRoutes);

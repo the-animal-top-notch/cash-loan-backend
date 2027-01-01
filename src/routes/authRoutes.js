@@ -15,6 +15,10 @@ const {
 } = require('../validators/authValidators');
 const { validateRequest, asyncHandler } = require('../middleware/validate');
 const {
+  blockClientMaintenance,
+  blockClientMaintenanceForPurpose,
+} = require('../middleware/maintenance');
+const {
   loginLimiter,
   registerLimiter,
   otpLimiter,
@@ -26,6 +30,7 @@ const router = express.Router();
 router.post(
   '/send-otp',
   otpLimiter,
+  blockClientMaintenanceForPurpose,
   sendOtpRules,
   validateRequest,
   asyncHandler(authController.sendOtp)
@@ -34,6 +39,7 @@ router.post(
 router.post(
   '/verify-otp',
   otpLimiter,
+  blockClientMaintenanceForPurpose,
   verifyOtpRules,
   validateRequest,
   asyncHandler(authController.verifyOtp)
@@ -42,6 +48,7 @@ router.post(
 router.post(
   '/register',
   registerLimiter,
+  blockClientMaintenance,
   registerRules,
   validateRequest,
   asyncHandler(authController.register)
@@ -104,6 +111,7 @@ router.post(
 router.post(
   '/forgot-password',
   passwordResetLimiter,
+  blockClientMaintenance,
   forgotPasswordRules,
   validateRequest,
   asyncHandler(authController.forgotPassword)
@@ -112,6 +120,7 @@ router.post(
 router.post(
   '/reset-password',
   passwordResetLimiter,
+  blockClientMaintenance,
   resetPasswordRules,
   validateRequest,
   asyncHandler(authController.resetPassword)

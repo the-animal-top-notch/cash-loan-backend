@@ -1,10 +1,14 @@
 const adminService = require('../services/adminService');
 const lendingPoolService = require('../services/lendingPoolService');
 const loanFeeSettingsService = require('../services/loanFeeSettingsService');
+const maintenanceSettingsService = require('../services/maintenanceSettingsService');
 const adminManagementService = require('../services/adminManagementService');
 const adminActivityService = require('../services/adminActivityService');
 const authService = require('../services/authService');
 const { getUploadedProofOfPaymentPath } = require('../middleware/proofOfPaymentUpload');
+const { getUploadedAdditionalImage } = require('../middleware/additionalImageUpload');
+const { relocateUploadedLoanDocuments } = require('../middleware/loanUpload');
+const { buildDocumentsFromFiles, deleteStoredDocuments } = require('../utils/loanDocuments');
 
 async function getOverview(req, res) {
   const stats = await adminService.getOverviewStats();
@@ -65,6 +69,33 @@ async function exportApplicationById(req, res) {
   res.send(data.buffer);
 }
 
+async function createLoan(req, res) {
+  const userId = Number(req.body.userId);
+  relocateUploadedLoanDocuments(req.files, userId);
+  const documents = buildDocumentsFromFiles(req.files);
+
+  let application;
+  try {
+    application = await adminService.createLoanForUser({
+      userId,
+      loanAmount: req.body.loanAmount,
+      monthlySalary: req.body.monthlySalary,
+      payoutMethod: req.body.payoutMethod,
+      documents,
+      firstDeductionDate: req.body.firstDeductionDate,
+    });
+  } catch (error) {
+    deleteStoredDocuments(documents);
+    throw error;
+  }
+
+  res.status(201).json({
+    success: true,
+    message: 'Loan created. The client must accept it. No SMS was sent.',
+    data: application,
+  });
+}
+
 async function updateApplicationStatus(req, res) {
   const uploadedProof = getUploadedProofOfPaymentPath(req.file);
 
@@ -96,6 +127,31 @@ async function attachProofOfPayment(req, res) {
       ? 'Proof of payment replaced'
       : 'Proof of payment saved and SMS sent to the applicant',
     data: application,
+  });
+}
+
+async function attachAdditionalImage(req, res) {
+  const uploadedImage = getUploadedAdditionalImage(req.file);
+  const application = await adminService.attachAdditionalImage(
+    req.params.id,
+    req.params.slot,
+    uploadedImage
+  );
+
+  res.json({
+    success: true,
+    message: 'Additional image saved',
+    data: application,
+  });
+}
+
+async function createClient(req, res) {
+  const client = await adminService.createClient(req.body);
+
+  res.status(201).json({
+    success: true,
+    message: 'Client account created',
+    data: client,
   });
 }
 
@@ -174,6 +230,27 @@ async function updateLendingPool(req, res) {
     success: true,
     message: 'Available to loan updated successfully',
     data: summary,
+  });
+}
+
+async function getSiteMaintenance(req, res) {
+  const settings = await maintenanceSettingsService.getSiteMaintenance();
+
+  res.json({
+    success: true,
+    data: settings,
+  });
+}
+
+async function updateSiteMaintenance(req, res) {
+  const settings = await maintenanceSettingsService.updateSiteMaintenance(req.body.maintenanceMode);
+
+  res.json({
+    success: true,
+    message: settings.maintenanceMode
+      ? maintenanceSettingsService.MAINTENANCE_MESSAGE
+      : 'Client registration, password reset, and loan applications are open.',
+    data: settings,
   });
 }
 
@@ -345,10 +422,13 @@ module.exports = {
   getOverview,
   getProfitSummary,
   getApplications,
+  createLoan,
   exportApplications,
   exportApplicationById,
   updateApplicationStatus,
   attachProofOfPayment,
+  attachAdditionalImage,
+  createClient,
   getUsers,
   exportUsers,
   updateUserStatus,
@@ -358,6 +438,8 @@ module.exports = {
   updateLendingPool,
   getLoanFees,
   updateLoanFees,
+  getSiteMaintenance,
+  updateSiteMaintenance,
   getAdmins,
   createAdmin,
   updateAdmin,
