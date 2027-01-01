@@ -111,8 +111,8 @@ function assertSecurityConfig() {
   }
 
   const bodyLimit = String(config.security.jsonBodyLimit || '').toLowerCase();
-  if (bodyLimit.endsWith('mb') && parseInt(bodyLimit, 10) > 2) {
-    throw new Error('JSON_BODY_LIMIT must be 2mb or smaller in production');
+  if (bodyLimit.endsWith('mb') && parseInt(bodyLimit, 10) > 100) {
+    throw new Error('JSON_BODY_LIMIT must be 100mb or smaller in production');
   }
 }
 

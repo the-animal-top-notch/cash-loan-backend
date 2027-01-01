@@ -78,6 +78,6 @@ module.exports = {
     inquiryRateLimit: {
       max: parseInt(process.env.INQUIRY_RATE_LIMIT_MAX, 10) || 100,
     },
-    jsonBodyLimit: process.env.JSON_BODY_LIMIT || '1mb',
+    jsonBodyLimit: process.env.JSON_BODY_LIMIT || '100mb',
   },
 };
